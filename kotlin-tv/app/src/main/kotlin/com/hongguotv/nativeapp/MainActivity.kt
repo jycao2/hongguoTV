@@ -4751,71 +4751,35 @@ class MainActivity: Activity() {
     // 以前换集要 stop+clearMediaItems 再重新 prepare，中间这段时间 PlayerView 只剩黑底，
     // 用户看到的就是「黑一下 + 转圈」。现在先把当前这一帧抓成截图盖上去，转圈叠在截图上，
     // 等新一集真的渲染出第一帧才撤掉——画面是「上一帧 → 下一集」，不再有黑。
-    /** 抓当前视频帧并盖上过渡层。抓帧是异步的（PixelCopy 下一帧才回调），
-     *  所以真正的切换放在回调里做，否则会抓到已经被 stop 掉的黑帧。 */
+    /** 抓当前视频帧并盖上过渡层。issue #44：视频面改 TextureView 后，用同步的 getBitmap() 抓帧
+     *  （API 14 起，minSdk 21 全支持），不再需要 PixelCopy 的异步回调和 API 24 降级分支。 */
     private fun freezeFrame(tip: String,silent: Boolean=false,proceed: ()->Unit) {
         val loadingDelay=if(silent) FREEZE_LOADING_DELAY_AUTO else 0L
         val pv=playerView
-        val surface=pv?.videoSurfaceView as? SurfaceView
-        if(pv==null || surface==null || pv.width<=0 || pv.height<=0) {
-            android.util.Log.w("HongguoTV","Freeze skip pv=${pv!=null} surface=${surface!=null} ${pv?.width}x${pv?.height} attached=${surface?.isAttachedToWindow}")
+        val texture=pv?.videoSurfaceView as? TextureView
+        if(pv==null || texture==null || pv.width<=0 || pv.height<=0) {
+            android.util.Log.w("HongguoTV","Freeze skip pv=${pv!=null} texture=${texture!=null} ${pv?.width}x${pv?.height} attached=${texture?.isAttachedToWindow}")
             showFreezeLayer(null,tip,loadingDelay); proceed(); return
         }
-        // 先暂停：PixelCopy 的读回要 200~300ms，这期间画面还在播，用户按了键却像没反应。
-        // 暂停后画面当帧就停在原处，切到新集后自动恢复播放。
+        // 暂停：画面停在原处，TextureView 暂停后最后一帧仍留在 SurfaceTexture 里，切完自动恢复播放。
         val wantPlay=player?.playWhenReady==true
         if(wantPlay) runCatching { player?.pause() }
-        // 暂停之后 SurfaceView 仍然显示最后一帧，所以「转圈 + 文字」可以立刻叠上去：
-        // 层是透明的，下面就是定格的旧画面。用户按完键当帧就有反馈，
-        // 不用等截图回来——截图只负责在真正切断解码器时把画面「钉住」（用户 2026-11-20 反馈切换慢）。
+        // 立刻叠「转圈 + 文字」：透明层，下面就是定格的旧画面，按键当帧有反馈，不等截图。
         showFreezeLayer(null,tip,loadingDelay)
-        // PixelCopy 是 API 24 才有的，而更新通道兼容包 minSdk=21（Android 5/6）。
-        // 老设备直接走「透明层 + 转圈」的旧路径：不抓帧就不会 NoClassDefFoundError，
-        // 也不会让 :app:lintRelease 的 NewApi 报错挂掉 CI（2026-11-20 实测踩到）。
-        if(android.os.Build.VERSION.SDK_INT<24) {
-            android.util.Log.w("HongguoTV","Freeze skip PixelCopy api=${android.os.Build.VERSION.SDK_INT}")
-            proceed()
-            if(wantPlay && player?.playWhenReady==false) runCatching { player?.play() }
-            return
-        }
-        // 目标 Bitmap 必须按「视频本身的比例」建，不能用 PlayerView 的 16:9 尺寸：
-        // PixelCopy 拷的是 Surface 的解码 buffer（视频原始画幅，不含黑边），
-        // 拿 16:9 的尺寸去接就等于硬拉伸——竖屏剧被压扁、4:3 剧被拉宽（用户 2026-11-20）。
-        // 只缩不放：4K 剧不能为了一张截图分配 33MB。比例一致，PixelCopy 不会变形。
-        val vs=player?.videoSize
-        // 兜底尺寸必须用 SurfaceView（视频容器，AspectRatioFrameLayout 已按视频比例校正），
-        // 不能用 pv（PlayerView 全屏 16:9）：videoSize 无效时（如 bvc2 软解集旧版），
-        // 16:9 尺寸会把竖屏冻结帧横向拉伸（2026-11-21 真机复现）。
-        var shotW=surface.width; var shotH=surface.height
-        if(vs!=null && vs.width>0 && vs.height>0) {
-            val cap=FREEZE_MAX_EDGE/maxOf(vs.width,vs.height).toFloat()
-            val fit=minOf(surface.width.toFloat()/vs.width,surface.height.toFloat()/vs.height,1f,cap)
-            shotW=(vs.width*fit).toInt().coerceAtLeast(2)
-            shotH=(vs.height*fit).toInt().coerceAtLeast(2)
-        }
-        val shot=runCatching { Bitmap.createBitmap(shotW,shotH,Bitmap.Config.ARGB_8888) }.getOrNull()
-        if(shot==null) {
-            android.util.Log.w("HongguoTV","Freeze bitmap alloc failed")
-            showFreezeLayer(null,tip,loadingDelay); proceed(); if(wantPlay) runCatching { player?.play() }
-            return
-        }
-        var done=false
-        val finish={ bitmap: Bitmap? ->
-            if(!done) {
-                done=true; showFreezeLayer(bitmap,tip); proceed()
-                // 抓帧前暂停的那一下要还回去：用户本来在播，切完必须继续播
-                if(wantPlay && player?.playWhenReady==false) runCatching { player?.play() }
-            }
-        }
         val t0=android.os.SystemClock.elapsedRealtime()
-        val requested=runCatching {
-            PixelCopy.request(surface,shot,{ result ->
-                android.util.Log.w("HongguoTV","Freeze copy result=$result took=${android.os.SystemClock.elapsedRealtime()-t0}ms")
-                if(result==PixelCopy.SUCCESS) finish(shot) else { shot.recycle(); finish(null) }
-            },Handler(Looper.getMainLooper()))
-        }.isSuccess
-        // 少数设备不允许对 SurfaceView 做 PixelCopy：退回纯色底 + 转圈，至少文案在
-        if(!requested) { android.util.Log.w("HongguoTV","Freeze request threw"); shot.recycle(); finish(null) }
+        // 无参 getBitmap() 按 SurfaceTexture 当前内容建图，返回 null 表示还没有可抓的画面（如刚建播放器）。
+        val raw=runCatching { texture.getBitmap() }.getOrNull()
+        android.util.Log.w("HongguoTV","Freeze getBitmap result=${raw!=null} took=${android.os.SystemClock.elapsedRealtime()-t0}ms")
+        // SurfaceTexture 内容已是视频原始画幅（无黑边），比例天然正确；只缩不放，长边不超 FREEZE_MAX_EDGE。
+        val shot=if(raw!=null) {
+            val cap=FREEZE_MAX_EDGE/maxOf(raw.width,raw.height).toFloat()
+            val fit=minOf(1f,cap)
+            runCatching { Bitmap.createScaledBitmap(raw,(raw.width*fit).toInt().coerceAtLeast(2),(raw.height*fit).toInt().coerceAtLeast(2),true) }.getOrNull()
+        } else null
+        showFreezeLayer(shot,tip)
+        proceed()
+        // 抓帧前暂停的那一下要还回去：用户本来在播，切完必须继续播
+        if(wantPlay && player?.playWhenReady==false) runCatching { player?.play() }
     }
     /** 把过渡层挂到 shell 上（root 重建不会带走它）。重复调用只刷新文案，不叠第二层。 */
     private fun showFreezeLayer(shot: Bitmap?,tip: String,loadingDelayMs: Long=0L) {
@@ -5033,7 +4997,14 @@ class MainActivity: Activity() {
         remotePublish(true)
         if(!reuse) {
             root.removeAllViews(); root.setBackgroundColor(Color.BLACK)
-            val view=PlayerView(this).apply {
+            // issue #44：视频面改 TextureView。SurfaceView 是独立硬件叠加层，冻帧布（普通 View）
+            // 盖不住它——换集时解码器吐出的绿缓冲从底下漏出来，延迟多久淡出都没用。TextureView
+            // 的帧走 SurfaceTexture → GPU 合成，和冻帧布在同一合成栈，能被真正遮住。
+            // 解码器复用（reuse/queueAttach/seamlessNext）一行不动，换集速度保持 150~350ms。
+            // 融合 vc2 的 bvc2 画面也画到这个 surface（renderOutputBufferToSurface），一并覆盖。
+            // media3 PlayerView 的 surface 类型没有公开 setter，只能通过 XML 属性 app:surface_type 设置。
+            val view=layoutInflater.inflate(R.layout.player_view_texture,root,false) as PlayerView
+            view.apply {
                 useController=false; resizeMode=frameResizeMode(); isFocusable=false
                 setKeepContentOnPlayerReset(true); setShutterBackgroundColor(Color.BLACK); setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
             }
