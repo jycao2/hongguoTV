@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- issue #44：换集绿帧修复。视频面用 TextureView（SurfaceTexture → GPU 合成，与冻帧布同栈），
+     SurfaceView 是独立硬件叠加层，冻帧布盖不住它、绿缓冲会从底下漏出。
+     media3 PlayerView 的 surface 类型没有公开 setter，只能通过 XML 属性 app:surface_type 设置。 -->
+<androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    app:surface_type="texture_view" />
