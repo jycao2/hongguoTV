@@ -535,6 +535,7 @@ private fun mainPassport(args: Array<String>) {
                 } catch (e: Exception) {
                     println("SEND FAILED: ${e.message}")
                     (e as? PhoneLogin.Failure)?.errorCode?.let { println("errorCode=$it") }
+                    login.lastReply?.let { println("raw=${it.take(600)}") }
                 }
             }
             "send" -> {
