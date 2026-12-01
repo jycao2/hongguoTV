@@ -523,6 +523,20 @@ private fun mainPassport(args: Array<String>) {
                 println("== 设备注册成功 device_id=${session.deviceId} iid=${session.installId} cdid=${session.cdid}")
                 save(client)
             }
+            // 2026-11-29 issue #42：错误码 7 定性——app 同款 PhoneLogin（境外号走 mode4 签名）
+            // 直接发一个语法合法但未启用的号码，看官方原始 description：
+            // 若假号码也回 7，说明 7 是「请求/设备形态被拒」的笼统码而非号码频控（假号码无频控历史）。
+            "appsend" -> {
+                val phone = arg("--phone") ?: run { println("usage: --passport appsend --phone <number>"); return }
+                val login = PhoneLogin(http)
+                try {
+                    val sent = login.send(phone)
+                    println("== SEND OK masked=${sent.maskedMobile} retry=${sent.retrySeconds}s")
+                } catch (e: Exception) {
+                    println("SEND FAILED: ${e.message}")
+                    (e as? PhoneLogin.Failure)?.errorCode?.let { println("errorCode=$it") }
+                }
+            }
             "send" -> {
                 val phone = arg("--phone") ?: args.getOrNull(args.indexOf("--passport") + 2)
                     ?: run { println("用法: --passport send <phone>"); return }
