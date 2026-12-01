@@ -157,7 +157,10 @@ class L10nTest {
     @Test fun `跟随系统 - 简中与英文与未知`() {
         assertEquals(L10n.ZH, L10n.localeToLanguage(Locale("zh", "CN")))
         assertEquals(L10n.EN, L10n.localeToLanguage(Locale.ENGLISH))
-        assertEquals(L10n.ZH, L10n.localeToLanguage(Locale.JAPANESE))
+        // 2026-12 起 ja/ko 是受支持语言，未知语言才回退简中
+        assertEquals(L10n.JA, L10n.localeToLanguage(Locale.JAPANESE))
+        assertEquals(L10n.KO, L10n.localeToLanguage(Locale.KOREAN))
+        assertEquals(L10n.ZH, L10n.localeToLanguage(Locale.FRENCH))
     }
 
     @Test fun `手动选择优先于系统`() {

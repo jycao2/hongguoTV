@@ -48,8 +48,10 @@ object ChineseText {
 
     private fun ensureS2T(): Pair<Index, Map<Char, String>> {
         val base = s2tBase ?: Index(loadDict("STPhrases.txt", "STCharacters.txt")).also { s2tBase = it }
-        // TWVariants（OpenCC s2tw 链最后一段）的键全为单字异体，收敛成 Char→String
-        val tw = s2tTW ?: loadDict("TWVariants.txt").entries.associate { it.key[0] to it.value }.also { s2tTW = it }
+        // TWVariants（OpenCC s2tw 链最后一段）的键全为单字异体，收敛成 Char→String；
+        // 追加台湾用词单字校正：STCharacters 把 账→賬，台湾惯用 帳（賬號→帳號，2026-11-29 issue #42）
+        val tw = s2tTW ?: (loadDict("TWVariants.txt").entries.associate { it.key[0] to it.value }
+                + mapOf('賬' to "帳")).also { s2tTW = it }
         return base to tw
     }
 

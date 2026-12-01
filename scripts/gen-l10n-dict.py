@@ -23,6 +23,29 @@ try:
 except ImportError:
     raise SystemExit("需要 opencc-python-reimplemented：pip install opencc-python-reimplemented")
 
+# 台湾用词人工校正（2026-11-29 issue #42）：s2twp 机械转换与台湾惯用有出入，生成后统一校正。
+# PHRASE_FIX 先做（词组级，TW 惯用词汇差异），CHAR_FIX 后做（单字级，OpenCC 选错异体字）。
+# 只作用于译文，简中 key 不动。
+PHRASE_FIX = {
+    "清晰度": "解析度",   # TW 不说「清晰度」
+    "倍速": "播放速度",   # 「預設倍速」→「預設播放速度」
+    "屏保": "螢幕保護",   # TW 不用「屏保」这个缩略
+}
+CHAR_FIX = {
+    "賬": "帳",           # OpenCC 账→賬，台湾惯用 帳號
+    "隻": "只",           # s2twp 把「只」机械转成量词「隻」（只影响→隻影響），界面语境全是「只有」义
+}
+
+
+def tw_fix(s: str) -> str:
+    for src, dst in PHRASE_FIX.items():
+        if src in s:
+            s = s.replace(src, dst)
+    for c, r in CHAR_FIX.items():
+        if c in s:
+            s = s.replace(c, r)
+    return s
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "kotlin-tv"
 OUT = SRC / "core/src/main/kotlin/com/hongguotv/core/L10nDict.kt"
@@ -146,7 +169,8 @@ def runtime_keys():
 def main():
     items = list(dict.fromkeys(collect() + sorted(runtime_keys())))
     conv = opencc.OpenCC("s2twp")
-    pairs = [(s, conv.convert(s)) for s in items if conv.convert(s) != s]
+    raw = [(s, tw_fix(conv.convert(s))) for s in items]
+    pairs = [(s, t) for s, t in raw if t != s]
     # 常用单字词：源码里可能只作为长句的一部分出现，单独补上供 tr("网络") 这类调用命中
     base = [
         "网络", "信息", "视频", "设置", "备份", "恢复", "搜索", "文件", "数据", "软件", "硬件",
@@ -160,12 +184,12 @@ def main():
     ]
     existing = {s for s, _ in pairs}
     for w in base:
-        if w not in existing and conv.convert(w) != w:
-            pairs.append((w, conv.convert(w)))
+        if w not in existing and tw_fix(conv.convert(w)) != w:
+            pairs.append((w, tw_fix(conv.convert(w))))
 
     lines = [
         "// SPDX-License-Identifier: GPL-3.0-only",
-        "// 自动生成：简→繁（opencc s2twp），由 scripts/gen-l10n-dict.py 维护，勿手工编辑",
+        "// 自动生成：简→繁（opencc s2twp + 台湾用词人工校正），由 scripts/gen-l10n-dict.py 维护，勿手工编辑",
         "package com.hongguotv.core",
         "",
         "internal object L10nDict {",

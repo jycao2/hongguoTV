@@ -272,10 +272,14 @@ class Library(context: Context) {
     var railOrder: String
         get() = prefs.getString("railOrder", "") ?: ""
         set(value) { prefs.edit().putString("railOrder", value).apply() }
+    /** TV 版支持的语言（2026-12-01）：手机版另支持 ja/ko，TV 界面只翻了 zh/tw/en，
+     *  选择器也只列这四项。从手机备份恢复过来若带 ja/ko，会切进一个没有入口、也没有全量译文的界面，
+     *  这里统一收敛为「跟随系统」；写入时同样过滤，避免脏值留在偏好里。 */
+    private val tvLanguages = listOf(L10n.FOLLOW_SYSTEM, L10n.ZH, L10n.TW, L10n.EN)
     /** 界面语言（2026-11-26）：zh/tw/en，空=跟随系统。随备份迁移；切换后需重启生效。 */
     var language: String
-        get() = prefs.getString("language", null)?.takeIf { it in L10n.SUPPORTED || it == L10n.FOLLOW_SYSTEM } ?: L10n.FOLLOW_SYSTEM
-        set(value) { prefs.edit().putString("language", value).apply() }
+        get() = prefs.getString("language", null)?.takeIf { it in tvLanguages } ?: L10n.FOLLOW_SYSTEM
+        set(value) { prefs.edit().putString("language", value.takeIf { it in tvLanguages } ?: L10n.FOLLOW_SYSTEM).apply() }
     /** 排行榜「上新」视图上次用的时间窗：记住偏好，下次进区不用重新选。本机偏好，不进备份。 */
     var newReleaseWindow: String
         get() = prefs.getString("newReleaseWindow", null).orEmpty()
