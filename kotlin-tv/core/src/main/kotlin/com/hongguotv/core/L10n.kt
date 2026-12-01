@@ -23,9 +23,30 @@ object L10n {
     const val ZH = "zh"
     const val TW = "tw"
     const val EN = "en"
+    const val JA = "ja"
+    const val KO = "ko"
     const val FOLLOW_SYSTEM = ""
 
-    val SUPPORTED = listOf(ZH, TW, EN)
+    /** 手机版（app-phone）2026-12 起支持五语；TV 版只挂了 zh/tw/en 三套译文与词表。 */
+    val SUPPORTED = listOf(ZH, TW, EN, JA, KO)
+
+    /**
+     * 额外语言词表注入点（2026-12-01）：日语/韩语词表只有手机版用得到，文件放在 app-phone 模块，
+     * core 只保留注册入口——否则 TV 包要白白带上 1.1 万条用不到的词条（源文件 400KB，压缩进包约 100KB，
+     * 发布包本身只有 2.86MiB）。
+     * 未注册的语言按「没有该语言」处理：一律回退原文，与改造前的表现一致。
+     */
+    private val extraTables = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+
+    /** 由宿主注册非核心语言词表，例如手机版启动时 `L10n.registerTable(JA, L10nJapanese.words)`。 */
+    fun registerTable(lang: String, words: Map<String, String>) { extraTables[lang] = words }
+
+    /** 语言 → 主字典。核心只内置繁中/英文两套，其余语言靠宿主注册。 */
+    private fun tableOf(lang: String): Map<String, String>? = when (lang) {
+        TW -> L10nDict.zhTW
+        EN -> L10nEnglish.words
+        else -> extraTables[lang]
+    }
 
     /** 当前手动选择；空 = 跟随系统。由 app 层注入。 */
     @Volatile
@@ -50,6 +71,8 @@ object L10n {
             lang == "zh" && locale.country.uppercase(Locale.ROOT) in setOf("TW", "HK", "MO") -> TW
             lang == "zh" -> ZH
             lang.startsWith("en") -> EN
+            lang.startsWith("ja") -> JA
+            lang.startsWith("ko") -> KO
             else -> ZH // 其它系统语言的设备回退简体中文，比显示英文更贴近项目主体用户
         }
     }
@@ -58,11 +81,7 @@ object L10n {
     fun tr(text: String): String {
         if (text.isEmpty()) return text
         val language = current()
-        val table = when (language) {
-            TW -> L10nDict.zhTW
-            EN -> L10nEnglish.words
-            else -> return text
-        }
+        val table = tableOf(language) ?: return text
         table[text]?.let { return it }
         // 词条里常带换行（`第一行\n第二行`），而人工维护的译文未必抄全换行位置；
         // 让「空白差异」不参与匹配，避免整段因为少一个 \n 就整条回退中文（2026-11-27 实踩）。
@@ -127,11 +146,7 @@ object L10n {
     private val looseIndexes = java.util.concurrent.ConcurrentHashMap<String, LooseIndex>()
 
     private fun looseIndex(language: String): LooseIndex = looseIndexes.getOrPut(language) {
-        val table = when (language) {
-            TW -> L10nDict.zhTW
-            EN -> L10nEnglish.words
-            else -> return@getOrPut LooseIndex(emptyMap(), emptyMap())
-        }
+        val table = tableOf(language) ?: return@getOrPut LooseIndex(emptyMap(), emptyMap())
         // 归一后可能撞车（只差空白的两个词条），先到先得，不覆盖已有译文
         val collapsed = HashMap<String, String>(table.size * 2)
         val stripped = HashMap<String, String>(table.size * 2)
@@ -157,9 +172,5 @@ object L10n {
     }
 
     /** 供手机遥控页下发字典用：返回当前语言的完整词条表（JSON 字符串由调用方序列化）。 */
-    fun dictionary(lang: String): Map<String, String> = when (lang) {
-        TW -> L10nDict.zhTW
-        EN -> L10nEnglish.words
-        else -> emptyMap()
-    }
+    fun dictionary(lang: String): Map<String, String> = tableOf(lang) ?: emptyMap()
 }

@@ -26,8 +26,11 @@ class SeriesPreview(context: Context): LinearLayout(context) {
         show(null,"")
     }
     fun show(series: Series?,status: String) {
-        val nextTitle=series?.title ?: "下一段好故事，从这里开始"
-        val nextMeta=if(series==null) "浏览片库，选择你想看的剧" else listOf(status,series.badge,series.tags).flatMap { it.split('·') }.map(String::trim).filter { it.isNotBlank() && !it.all(Char::isDigit) }.distinct().joinToString("  /  ")
+        // 选中态大预览窗口在页面构建后才动态更新文本，UiL10n.apply 的树遍历已经跑过，
+        // 必须自己走标准出口（整串字典 → 分段 → 字级繁化），否则繁中模式下剧名/类别残留简中
+        // （2026-11-28 台湾用户反馈：网格卡片繁体、大窗口简体）。
+        val nextTitle=UiL10n.text(series?.title ?: "下一段好故事，从这里开始")
+        val nextMeta=UiL10n.text(if(series==null) "浏览片库，选择你想看的剧" else listOf(status,series.badge,series.tags).flatMap { it.split('·') }.map(String::trim).filter { it.isNotBlank() && !it.all(Char::isDigit) }.distinct().joinToString("  /  "))
         if(title.text.toString()!=nextTitle) title.text=nextTitle
         if(meta.text.toString()!=nextMeta) meta.text=nextMeta
     }
