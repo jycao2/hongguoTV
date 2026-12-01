@@ -31,7 +31,7 @@ object TvStyle {
     val danger get() = if (theme == Theme.NIGHT) Color.rgb(232,86,86) else Color.rgb(196,60,60)
     /** 状态反馈绿：只用于状态点（接口自检等），不做大面积填充。 */
     val success get() = Color.rgb(76,175,80)
-    const val POSTER_ASPECT=.7f
+    const val POSTER_ASPECT=.72f
 
     // ---- 圆角刻度（docs/UI_STYLE_GUIDE.md §4）----
     object Radius { const val S=8; const val M=12; const val L=16; const val XL=20; const val PILL=-1 }

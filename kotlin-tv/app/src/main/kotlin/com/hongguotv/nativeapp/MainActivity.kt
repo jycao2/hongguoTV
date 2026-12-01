@@ -170,7 +170,7 @@ class MainActivity: Activity() {
     /** 连播时连续起播失败计数：连续 3 部放不出来就退回推荐页，避免无限自动跳。 */
     private var recommendFailStreak=0
 
-    private var exitDialog: AlertDialog?=null
+    private var exitDialog: android.app.Dialog?=null
     private var killOnDestroy=false
     private var third: ThirdSourceScreen?=null
     /** 手机遥控会话。独立于 TvTools 持有：那边每次打开新弹窗都会 dismiss 上一个。 */
@@ -244,8 +244,14 @@ class MainActivity: Activity() {
     private var collectionReturn: CatalogState?=null
     private var collectionFocus=""
     private var collectionBack: View?=null
-    private val gridColumns=6
-    private val waterfallMaxPages=10
+    private val gridColumns: Int get() = when {
+        widthDp()>=900f -> 8
+        widthDp()>=760f -> 7
+        widthDp()>=640f -> 6
+        else -> 5
+    }
+    private val waterfallMaxPages=30
+    private var homeRefreshButton: TextView?=null
     private var catalogRecycler: RecyclerView?=null
     private var catalogAdapter: CatalogAdapter?=null
     private var catalogFocusPos=RecyclerView.NO_POSITION
@@ -254,6 +260,7 @@ class MainActivity: Activity() {
     /** 跨区/跨行移动的目标位置：焦点卡被滚动回收时，恢复逻辑优先聚焦它而不是抢回原卡。 */
     private var pendingGridFocusPos=RecyclerView.NO_POSITION
     private var loadingMore=false
+    private var homeRefreshing=false
     private var homePosition: HomeScreen.Position?=null
     private var catalogPageKey=""
     private val scrollPositions=mutableMapOf<String,Int>()
@@ -499,6 +506,8 @@ class MainActivity: Activity() {
     private var pendingNewReleaseFocus: String?=null
     private var genre: Genre?=null
     private var genreButton: View?=null
+    private var genrePicker: GenrePickerDialog?=null
+    private val loadingGenreTypes=mutableSetOf<ContentType>()
     private var genreClear: View?=null
     private val tabState=mutableMapOf<Int,CatalogState>()
     private val tabFocus=mutableMapOf<Int,String>()
@@ -715,11 +724,11 @@ class MainActivity: Activity() {
     /** 顶栏文字导航：icon + label，选中态粗体 accent 色，焦点态 raised 底+accent 边框，默认态 muted。
      *  iconRes 传 0 表示只显示文字（极窄宽度下省掉图标的宽度，见 showCatalog 的 bareNav）。 */
     private fun pillNav(iconRes: Int,label: String,selected: Boolean,onClick: ()->Unit,compact: Boolean=false): TextView {
-        val padH=if(compact) 10 else 14
-        val padV=if(compact) 6 else 8
-        val drawPad=if(compact) 4 else 6
-        val h=if(compact) 32 else 36
-        val ts=if(compact) 14f else 15f
+        val padH=if(compact) 8 else 12
+        val padV=if(compact) 4 else 5
+        val drawPad=if(compact) 4 else 5
+        val h=if(compact) 28 else 32
+        val ts=if(compact) 13f else 14f
         val view=text(label,ts,white).apply {
             gravity=Gravity.CENTER; isFocusable=true; isFocusableInTouchMode=true; isClickable=true; includeFontPadding=false
             // isFocusableInTouchMode 必须有：这台电视的 IR 鼠标棒事件带 SOURCE_TOUCHSCREEN，
@@ -751,6 +760,13 @@ class MainActivity: Activity() {
     }
     private fun addButton(parent: LinearLayout,label: String,selected: Boolean=false,onClick: ()->Unit): TextView {
         val view=button(label,selected,onClick); parent.addView(view,lp().apply { width=LinearLayout.LayoutParams.WRAP_CONTENT; rightMargin=dp(8) }); return view
+    }
+    private fun compactButton(parent: LinearLayout,label: String,selected: Boolean=false,onClick: ()->Unit): TextView {
+        val view=button(label,selected,onClick).apply {
+            textSize=12.5f; minHeight=dp(30); setPadding(dp(11),dp(4),dp(11),dp(4))
+        }
+        parent.addView(view,lp().apply { width=LinearLayout.LayoutParams.WRAP_CONTENT; rightMargin=dp(6) })
+        return view
     }
     override fun onCreate(state: Bundle?) {
         val bootPrefs=getSharedPreferences("native-library-v1", Context.MODE_PRIVATE)
@@ -968,14 +984,14 @@ class MainActivity: Activity() {
         cancelLoadingAnim()
         root.removeAllViews(); root.setBackgroundColor(bg)
         backdropView?.takeIf { backdropBitmap!=null }?.let { root.addView(it,FrameLayout.LayoutParams(-1,-1)) }
-        val container=column(); val horizontal=dp(widthDp()*.05f); val vertical=(resources.displayMetrics.heightPixels*.05f).toInt()
-        container.setPadding(horizontal,vertical,horizontal,vertical); root.addView(container,FrameLayout.LayoutParams(-1,-1))
+        val container=column(); val horizontal=dp(20); val verticalTop=dp(10); val verticalBottom=dp(8)
+        container.setPadding(horizontal,verticalTop,horizontal,verticalBottom); root.addView(container,FrameLayout.LayoutParams(-1,-1))
         // 本地测试包（versionName 不含 +构建号）常驻 beta 标记放左上角（右上角留给网速/时钟），与正式包区分；播放页不显示
         if(!BuildConfig.VERSION_NAME.contains('+')) {
-            root.addView(text("beta",12f,accent).apply { importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO; isFocusable=false },
-                FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply { topMargin=dp(10); leftMargin=dp(14) })
+            root.addView(text("beta",11f,accent).apply { importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO; isFocusable=false },
+                FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply { topMargin=dp(2); leftMargin=dp(6) })
         }
-        if(title!=null) { val heading=row(); addButton(heading,"‹ 返回") { goBack() }; heading.addView(text(title,22f).apply { setTypeface(null,Typeface.BOLD); gravity=Gravity.CENTER_VERTICAL },lp(0,dp(44)).apply { weight=1f }); container.addView(heading) }
+        if(title!=null) { val heading=row().apply { setPadding(0,0,0,dp(4)) }; compactButton(heading,"‹ 返回") { goBack() }; heading.addView(text(title,18f).apply { setTypeface(null,Typeface.BOLD); gravity=Gravity.CENTER_VERTICAL },lp(0,dp(32)).apply { weight=1f }); container.addView(heading) }
         applyClock()
         applyNetSpeedOverlay()
         // 页面构建完成后统一兜底翻译一次（见 UiL10n），补上漏包 L10n.tr 的出口；
@@ -990,14 +1006,14 @@ class MainActivity: Activity() {
         clockView?.let { root.removeView(it) }; clockView=null
         val showClock=library.isLoaded && library.showClock
         // 时钟恢复原位（右上角 dp10）；仅当网速悬浮文字开启时才下移一行避让
-        val topMargin=dp(10)+(if(netSpeedShown()) dp(30) else 0)
+        val topMargin=dp(14)+(if(netSpeedShown()) dp(24) else 0)
         if(!showClock) return
-        val view=text("",15f,muted).apply {
+        val view=text("",13.5f,muted).apply {
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isFocusable=false; isClickable=false
-            setPadding(dp(8),dp(3),dp(8),dp(3))
+            setPadding(dp(6),dp(2),dp(6),dp(2))
         }
-        root.addView(view,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.END).apply { this.topMargin=topMargin; rightMargin=dp(14) })
+        root.addView(view,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.END).apply { this.topMargin=topMargin; rightMargin=dp(18) })
         clockView=view
         val tick=object: Runnable {
             override fun run() {
@@ -1069,6 +1085,7 @@ class MainActivity: Activity() {
         generation++; cancelWork(); artwork.cancelPage()
     }
     private fun releaseCatalogViews() {
+        genrePicker?.dismiss()
         homeScreen?.let { homePosition=it.capturePosition() }
         // 保存首个可见卡片的 adapter 位置与像素偏移：账号事件等触发的整页重建用这对值原位恢复视口。
         // 只存位置不带偏移，恢复后整屏内容会整体上移；只按 displayedIndex 换算则会被分节标题错位。
@@ -1083,7 +1100,7 @@ class MainActivity: Activity() {
                 }
             }
         }
-        homeScreen=null; selectionPreview=null; catalogRecycler=null; catalogAdapter=null; loadingMore=false
+        homeScreen=null; homeRefreshButton=null; homeRefreshing=false; selectionPreview=null; catalogRecycler=null; catalogAdapter=null; loadingMore=false
         catalogFocusPos=RecyclerView.NO_POSITION
         nav.clear(); segmentFirst=null; segmentChipsByTab=emptyMap(); typeButtons.clear(); searchInput=null; searchButton=null; searchActions.clear()
         azFirst=null; azLastRow.clear(); suggestRow=null; suggestFirst=null; suggestTicket++; main.removeCallbacks(pendingSuggest)
@@ -1250,7 +1267,7 @@ class MainActivity: Activity() {
             }
         } else library.history().map { it.series }
     }
-    private fun showCatalog(load: Boolean=false,focusNav: Boolean=false,focusType: Boolean=false,focusFilter: Boolean=false,keepViewport: Boolean=false,focusSegment: Boolean=false) {
+    private fun showCatalog(load: Boolean=false,focusNav: Boolean=false,focusType: Boolean=false,focusFilter: Boolean=false,keepViewport: Boolean=false,focusSegment: Boolean=false,focusGenrePicker: Boolean=false) {
         initialCatalogPending=false; restoreStoppedPage=false; pendingDetail=null; pendingCloudResume=null
         // 当前模块被隐藏时回到首页，避免停留在不可见的页签
         if(navHiddenAt(tab)) tab=0
@@ -1261,7 +1278,8 @@ class MainActivity: Activity() {
         }
         invalidatePage(); screen="catalog"; releaseCatalogViews(); val container=base()
         if(foreground && library.isLoaded && !favoriteMonitor.running) main.post { if(foreground && screen=="catalog") favoriteMonitor.check() }
-        val top=row().apply { setPadding(0,0,0,dp(8)) }
+        val clockReserve=if(library.isLoaded && (library.showClock || library.netSpeed)) dp(58) else 0
+        val top=row().apply { setPadding(0,0,clockReserve,dp(4)) }
         val wdp=widthDp()
         val compactNav=wdp<1600
         // 顶栏两级收缩：导航项一多（片源/本地库都打开）+ 高密度面板，960dp 就会把「设置」顶到屏幕外
@@ -1272,15 +1290,15 @@ class MainActivity: Activity() {
         navTight=tightNav
         val brand=row()
         val brandIcon=ImageView(this).apply { setImageResource(com.hongguotv.nativeapp.R.drawable.app_icon) }
-        val brandName=text("红果",if(tightNav) 19f else 22f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL); includeFontPadding=false }
-        val brandVer=text("v${displayVersion()}",12f,muted).apply { includeFontPadding=false }
-        brand.addView(brandIcon,lp(dp(28),dp(28)).apply { rightMargin=dp(if(tightNav) 7 else 9) })
+        val brandName=text("红果",if(tightNav) 17f else 19f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL); includeFontPadding=false }
+        val brandVer=text("v${displayVersion()}",11f,muted).apply { includeFontPadding=false }
+        brand.addView(brandIcon,lp(dp(22),dp(22)).apply { rightMargin=dp(if(tightNav) 6 else 8) })
         brand.addView(brandName)
-        if(!tightNav) brand.addView(brandVer,lp(-2,-2).apply { topMargin=dp(6) })
-        top.addView(brand,lp(-2,dp(44)).apply { rightMargin=dp(if(tightNav) 12 else 20) })
+        if(!tightNav) brand.addView(brandVer,lp(-2,-2).apply { leftMargin=dp(5); topMargin=dp(2) })
+        top.addView(brand,lp(-2,dp(32)).apply { rightMargin=dp(if(tightNav) 10 else 16) })
         // 一级导航 Pill：首页 / 搜索 / 排行榜 / 片源 / 我的；收藏与最近观看并入我的
         // 「自由刷剧」不再单独占一个导航位（用户 2026-11-18），入口留在首页内容类型行
-        val navMargin=if(compactNav) dp(4) else dp(6)
+        val navMargin=if(compactNav) dp(3) else dp(5)
         val homeButton=pillNav(if(bareNav) 0 else com.hongguotv.nativeapp.R.drawable.ic_nav_home,"首页",tab==0,{ switchTab(0) },compactNav)
         val areaButtons=listOf(
             Triple(1,"搜索",listOf(1)),
@@ -1303,13 +1321,13 @@ class MainActivity: Activity() {
         quickTool=button(if(tightNav) "快传" else "手机快传",false) {
             tvTools.quickTransfer(quickTool,{ file,kind -> handleQuickTransfer(file,kind) },{},
                 { tvTools.quickFiles(quickTool,{ f,k -> handleQuickTransfer(f,k,true,quickTool) },{ tvTools.quickTransfer(quickTool,{ file,kind -> handleQuickTransfer(file,kind) },{}) },{}) })
-        }.apply { textSize=13f; minHeight=dp(if(tightNav) 36 else 38); val pad=dp(if(tightNav) 10 else 12); setPadding(pad,dp(7),pad,dp(7)) }
+        }.apply { textSize=12.5f; minHeight=dp(30); val pad=dp(if(tightNav) 8 else 10); setPadding(pad,dp(4),pad,dp(4)) }
         // 遥控入口放在顶栏而不是只在设置里：用户在任何一个列表页看剧时
         // 想换手机操作，都能就地打开，不用退回首页再一路找进设置。
         lateinit var remoteTool: TextView
         remoteTool=remoteEntryButton()
         val settingsTool=button("设置",tab==5) { switchTab(5) }
-            .apply { textSize=13f; minHeight=dp(if(tightNav) 36 else 38); val pad=dp(if(tightNav) 10 else 12); setPadding(pad,dp(7),pad,dp(7)) }
+            .apply { textSize=12.5f; minHeight=dp(30); val pad=dp(if(tightNav) 8 else 10); setPadding(pad,dp(4),pad,dp(4)) }
         listOf(homeButton,areaButtons[0],areaButtons[1],areaButtons[2],areaButtons[3],areaButtons[4]).forEach { item ->
             top.addView(item,lp(-2,-2).apply { rightMargin=navMargin })
         }
@@ -1324,22 +1342,23 @@ class MainActivity: Activity() {
             }
         }
         container.addView(top)
-        container.addView(View(this).apply { setBackgroundColor(TvStyle.outline) },lp(-1,dp(1)).apply { bottomMargin=dp(6) })
-        // 二级分段：我的（最近观看/收藏）同层切换，隐藏的模块不占位
+        container.addView(View(this).apply { setBackgroundColor(TvStyle.outline) },lp(-1,dp(1)).apply { bottomMargin=dp(4) })
+        // 二级分段：我的（最近观看/收藏）同层切换，与操作按钮合并到同一紧凑工具行
         var segmentChips: List<TextView> =emptyList()
+        var mineToolbar: LinearLayout?=null
         if(tab in 3..4) {
             val options=listOf(4 to "最近观看",3 to "收藏")
             val visible=options.filter { !navHiddenAt(it.first) }
-            val segRow=row().apply { setPadding(0,0,0,dp(8)) }
+            val segRow=row().apply { setPadding(0,dp(2),0,dp(4)); gravity=Gravity.CENTER_VERTICAL }
             segmentChips=visible.map { (index,label) ->
                 chip(label,index==tab) { if(index!=tab) switchTab(index) }.apply {
-                    textSize=14f; minHeight=dp(34); setPadding(dp(16),dp(7),dp(16),dp(7))
+                    textSize=13f; minHeight=dp(30); setPadding(dp(12),dp(4),dp(12),dp(4))
                 }
             }
             segmentChipsByTab=visible.map { it.first }.zip(segmentChips).toMap()
             segmentChips.forEach { segRow.addView(it,lp(-2,-2).apply { rightMargin=dp(6) }) }
             segmentFirst=segmentChips.firstOrNull()
-            if(segmentChips.isNotEmpty()) container.addView(segRow)
+            mineToolbar=segRow
         }
         if(tab==7) {
             val ns = NasScreen(this, tvTools)
@@ -1382,39 +1401,46 @@ class MainActivity: Activity() {
             settings(body,footerHost); if(focusNav) nav[tab].requestFocus(); return
         }
         if(tab<=1 && collection==null) {
-            val types=row().apply { setPadding(0,dp(8),0,dp(6)) }
+            val types=row().apply { setPadding(0,dp(2),0,dp(4)); gravity=Gravity.CENTER_VERTICAL }
             if(tab==1 && advancedSearch) {
                 // 高级搜索模式不建内容类型页签，类型统一由筛选面板的服务端选项决定
-                types.addView(text("高级搜索",14f).apply { setTypeface(null,Typeface.BOLD); setPadding(dp(2),0,0,0) },lp(-2,-2))
+                types.addView(text("高级搜索",13.5f).apply { setTypeface(null,Typeface.BOLD); setPadding(dp(2),0,0,0) },lp(-2,-2))
                 types.addView(Space(this),lp(0,1).apply { weight=1f })
-                filterToggle=chip("‹ 返回关键词搜索",false) { switchAdvanced(false) }.apply { nextFocusUpId=nav[tab].id }
+                filterToggle=chip("‹ 返回关键词搜索",false) { switchAdvanced(false) }.apply { nextFocusUpId=nav[tab].id; minHeight=dp(28); setPadding(dp(10),dp(4),dp(10),dp(4)) }
                 types.addView(filterToggle,lp(-2,-2))
                 container.addView(types)
                 nav.forEach { it.nextFocusDownId=filterToggle?.id ?: nav[tab].id }
             } else {
-            // 内容类型 tab：漫剧 / 短剧（互斥切换），chip 样式强调 tab 属性
+            // 内容类型 tab：漫剧 / 短剧（互斥切换），紧凑单行把空间留给海报墙
+            val typeRowControls=mutableListOf<View>()
             listOf(ContentType.COMIC,ContentType.SHORT).forEach { type ->
-                typeButtons[type]=chip(type.label,library.contentType==type) { switchContentType(type) }
-                    .apply { isSelected=library.contentType==type; nextFocusUpId=nav[tab].id; textSize=14f; minHeight=dp(38); setPadding(dp(16),dp(8),dp(16),dp(8)) }
-                types.addView(typeButtons[type],lp(-2,-2).apply { rightMargin=dp(8) })
+                val btn=chip(type.label,library.contentType==type) { switchContentType(type) }
+                    .apply { isSelected=library.contentType==type; nextFocusUpId=nav[tab].id; textSize=12.5f; minHeight=dp(30); setPadding(dp(12),dp(4),dp(12),dp(4)) }
+                typeButtons[type]=btn; typeRowControls+=btn
+                types.addView(btn,lp(-2,-2).apply { rightMargin=dp(6) })
             }
-            if(tab==0) types.addView(text("长按确认 · 管理片单",12f,muted).apply { setPadding(dp(8),0,0,0) })
-            // 快捷入口提示（用户 2026-11-18）：不点按钮也能进自由刷剧
-            if(tab==0) types.addView(text("长按菜单键 · 自由刷剧",12f,muted).apply { setPadding(dp(14),0,0,0); isFocusable=false })
+            if(tab==0) types.addView(text("长按管理 · 菜单刷剧 · 下滑自动加载更多热门",11.5f,muted).apply { setPadding(dp(6),0,0,0); isFocusable=false })
             if(tab==0) {
-                // 题材筛选、自由刷剧推到最右，与左侧漫剧/短剧 tab 用弹性间距分隔
                 types.addView(Space(this),lp(0,1).apply { weight=1f })
-                genreButton=addButton(types,genre?.let { "题材 · ${it.name}" } ?: "题材") { showGenrePicker() }.apply { nextFocusUpId=nav[tab].id }
-                // 自由刷剧（替代原随机荐剧，用户 2026-11-18）：点了直接进推荐播放，不再是落点页
-                freeFeedButton=addButton(types,"自由刷剧") { enterFreeFeed() }.apply { nextFocusUpId=nav[tab].id }
+                val gBtn=compactButton(types,genre?.let { "题材 · ${it.name}" } ?: "题材") { showGenrePicker() }.apply { nextFocusUpId=nav[tab].id }
+                genreButton=gBtn; typeRowControls+=gBtn
+                val fBtn=compactButton(types,"自由刷剧") { enterFreeFeed() }.apply { nextFocusUpId=nav[tab].id }
+                freeFeedButton=fBtn; typeRowControls+=fBtn
+                val rBtn=compactButton(types,if(load) "更新中…" else "刷新") {
+                    page=1; catalogFocus=""; tabState.remove(0); tabFocus.remove(0); showCatalog(true)
+                }.apply { nextFocusUpId=nav[tab].id }
+                homeRefreshButton=rBtn; typeRowControls+=rBtn
             }
             if(tab==1) {
                 types.addView(Space(this),lp(0,1).apply { weight=1f })
-                filterToggle=chip("高级搜索",false) { switchAdvanced(true) }.apply { nextFocusUpId=nav[tab].id }
-                types.addView(filterToggle,lp(-2,-2))
+                val ft=chip("高级搜索",false) { switchAdvanced(true) }.apply { nextFocusUpId=nav[tab].id; minHeight=dp(30); setPadding(dp(12),dp(4),dp(12),dp(4)) }
+                filterToggle=ft; typeRowControls+=ft
+                types.addView(ft,lp(-2,-2))
             }
-            // 内容类型（漫剧/短剧/题材/随机）统一放在内容区首行，不挤进顶栏
-            typeButtons.values.forEach { view -> (view as TextView).apply { textSize=13f; minHeight=dp(36); setPadding(dp(14),dp(7),dp(14),dp(7)) } }
+            typeRowControls.forEachIndexed { i,v ->
+                v.nextFocusLeftId=typeRowControls.getOrNull(i-1)?.id ?: v.id
+                v.nextFocusRightId=typeRowControls.getOrNull(i+1)?.id ?: v.id
+            }
             container.addView(types)
             nav.forEach { it.nextFocusDownId=(if(tab==1) filterToggle else typeButtons[library.contentType] ?: typeButtons.values.firstOrNull())?.id ?: nav[tab].id }
             }
@@ -1429,17 +1455,21 @@ class MainActivity: Activity() {
             val mode=when { widthDp()>=900 -> 3; widthDp()>=700 -> 2; else -> 0 }
             val tall=heightDp()>=520
             val roomy=widthDp()>=1100
+            val leftColDp=if(roomy) 340f else 264f
+            val midColDp=if(roomy) 172f else 136f
+            val availDp=widthDp()-40f
             searchColumns=when(mode) {
-                3 -> (((widthDp()-(if(roomy) 380f else 300f)-(if(roomy) 190f else 150f)-24f)+14f)/118f).toInt().coerceIn(3,gridColumns)
-                2 -> (((widthDp()-340f-24f)+14f)/118f).toInt().coerceIn(3,gridColumns)
+                3 -> (((availDp-leftColDp-midColDp)+10f)/108f).toInt().coerceIn(3,gridColumns)
+                2 -> (((availDp-300f)+10f)/108f).toInt().coerceIn(3,gridColumns)
                 else -> gridColumns
             }
             // 无联想词时中栏整列消失，结果网格按全宽重新算列数
-            fullSearchColumns=if(mode==3) (((widthDp()-(if(roomy) 380f else 300f)-24f)+14f)/118f).toInt().coerceIn(3,gridColumns) else searchColumns
-            val searchRow=row(); val input=EditText(this).apply { id=View.generateViewId(); hint="输入${library.contentType.label}名称，或用字母键拼首拼"; setText(query); textSize=16f; setTextColor(white); setHintTextColor(muted); isSingleLine=true; maxLines=1; filters=arrayOf(android.text.InputFilter.LengthFilter(80)); imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH }
-            searchRow.addView(input,lp(0,dp(45)).apply { weight=1f; rightMargin=dp(10) })
+            fullSearchColumns=if(mode==3) (((availDp-leftColDp)+10f)/108f).toInt().coerceIn(4,gridColumns) else searchColumns
+            val searchRow=row().apply { setPadding(0,0,0,dp(3)); gravity=Gravity.CENTER_VERTICAL }
+            val input=EditText(this).apply { id=View.generateViewId(); hint="输入${library.contentType.label}名称，或用字母键拼首拼"; setText(query); textSize=14f; setTextColor(white); setHintTextColor(muted); isSingleLine=true; maxLines=1; filters=arrayOf(android.text.InputFilter.LengthFilter(80)); imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH; setPadding(dp(6),dp(4),dp(6),dp(4)) }
+            searchRow.addView(input,lp(0,dp(36)).apply { weight=1f; rightMargin=dp(8) })
             fun search() { val next=input.text.toString().trim(); if(next.isBlank()) { input.requestFocus(); return }; runSearch(next) }
-            searchInput=input; searchButton=addButton(searchRow,"搜索") { search() }; input.nextFocusUpId=typeButtons[library.contentType]?.id ?: nav[tab].id; searchButton?.nextFocusUpId=input.nextFocusUpId
+            searchInput=input; searchButton=compactButton(searchRow,"搜索") { search() }; input.nextFocusUpId=typeButtons[library.contentType]?.id ?: nav[tab].id; searchButton?.nextFocusUpId=input.nextFocusUpId
             // 输入框会吞掉方向键：↑ 显式交回分段/内容类型，避免焦点困在搜索框里
             input.setOnKeyListener { _,key,event ->
                 if(key==KeyEvent.KEYCODE_DPAD_UP && event.action==KeyEvent.ACTION_DOWN) {
@@ -1448,7 +1478,7 @@ class MainActivity: Activity() {
             }
             if(mode==0) {
                 lateinit var recent: TextView
-                recent=addButton(searchRow,"历史") { showSearchHistory(recent) }; recent.nextFocusUpId=input.nextFocusUpId
+                recent=compactButton(searchRow,"历史") { showSearchHistory(recent) }; recent.nextFocusUpId=input.nextFocusUpId
                 searchActions.addAll(listOf(recent))
             }
             typeButtons.values.forEach { it.nextFocusDownId=input.id }
@@ -1468,10 +1498,10 @@ class MainActivity: Activity() {
                 // 高级搜索不占键盘/联想/历史三栏，筛选面板与结果网格各占整行
                 buildFilterPanel(container)
             } else {
-            val keyHeight=if(tall) dp(36) else dp(30)
+            val keyHeight=if(tall) dp(31) else dp(28)
             fun azKey(label: String): TextView {
                 val view=button(label) { onAzKey(label) }
-                view.textSize=13f; view.minHeight=keyHeight; view.setPadding(dp(4),dp(4),dp(4),dp(4))
+                view.textSize=12.5f; view.minHeight=keyHeight; view.setPadding(dp(3),dp(3),dp(3),dp(3))
                 val paint=view.onFocusChangeListener
                 view.setOnFocusChangeListener { v,focused -> paint?.onFocusChange(v,focused); if(focused) keyboardLastLabel=label }
                 return view
@@ -1481,16 +1511,16 @@ class MainActivity: Activity() {
             val keyLines=mutableListOf<List<TextView>>()
             val keyViews=linkedMapOf<String,TextView>()
             listOf("ABCDEF","GHIJKL","MNOPQR","STUVWX","YZ0123","456789").forEach { keys ->
-                val line=row().apply { setPadding(0,0,0,dp(4)) }
-                val views=keys.map { key -> azKey(key.toString()).also { line.addView(it,lp(0,-2).apply { weight=1f; rightMargin=dp(6) }); keyViews[key.toString()]=it } }
+                val line=row().apply { setPadding(0,0,0,dp(3)) }
+                val views=keys.map { key -> azKey(key.toString()).also { line.addView(it,lp(0,-2).apply { weight=1f; rightMargin=dp(5) }); keyViews[key.toString()]=it } }
                 keyboard.addView(line); keyLines+=views
             }
-            val lastLine=row().apply { setPadding(0,0,0,dp(4)) }
-            val del=azKey("删除").also { lastLine.addView(it,lp(0,-2).apply { weight=2f; rightMargin=dp(6) }); keyViews["删除"]=it }
-            val clear=azKey("清空").also { lastLine.addView(it,lp(0,-2).apply { weight=2f; rightMargin=dp(6) }); keyViews["清空"]=it }
+            val lastLine=row().apply { setPadding(0,0,0,dp(3)) }
+            val del=azKey("删除").also { lastLine.addView(it,lp(0,-2).apply { weight=2f; rightMargin=dp(5) }); keyViews["删除"]=it }
+            val clear=azKey("清空").also { lastLine.addView(it,lp(0,-2).apply { weight=2f; rightMargin=dp(5) }); keyViews["清空"]=it }
             lateinit var phone: TextView
             phone=button("手机输入") { (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken,0); tvTools.phoneInput(phone) { runSearch(it,fromPhone=true) } }
-            phone.textSize=13f; phone.minHeight=keyHeight; phone.setPadding(dp(4),dp(4),dp(4),dp(4)); keyViews["手机输入"]=phone
+            phone.textSize=12.5f; phone.minHeight=keyHeight; phone.setPadding(dp(3),dp(3),dp(3),dp(3)); keyViews["手机输入"]=phone
             lastLine.addView(phone,lp(0,-2).apply { weight=2f })
             keyboard.addView(lastLine)
             val lastViews=listOf(del,clear,phone); keyLines+=lastViews
@@ -1517,34 +1547,34 @@ class MainActivity: Activity() {
                 val contentRow=row().apply { gravity=Gravity.TOP }
                 // 左栏与联想栏包滚动容器：小尺寸电视内容超高时可滚动，焦点移出视口时自动滚入
                 val leftScroll=ScrollView(this).apply { isVerticalScrollBarEnabled=false; clipToPadding=false }
-                val leftColumn=column().apply { setPadding(0,dp(2),dp(10),0) }
+                val leftColumn=column().apply { setPadding(0,dp(2),dp(8),0) }
                 leftScroll.addView(leftColumn)
                 leftColumn.addView(keyboard)
                 // 左栏底部搜索历史：内嵌最新 4 条 + 全部历史入口，空历史整块隐藏
                 val history=library.searches()
                 if(tall && history.isNotEmpty()) {
                     val block=column()
-                    val head=row().apply { setPadding(0,dp(2),0,dp(4)) }
-                    head.addView(text("搜索历史",13f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
+                    val head=row().apply { setPadding(0,dp(2),0,dp(3)) }
+                    head.addView(text("搜索历史",12.5f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
                     lateinit var clearHistory: TextView
                     clearHistory=button("清空") { tvTools.confirm("清空搜索历史","清除本机保存的搜索词？",clearHistory) { library.clearSearches(); showCatalog(); main.post { searchInput?.requestFocus() } } }
-                        .apply { textSize=12f; minHeight=dp(28); setPadding(dp(10),dp(4),dp(10),dp(4)) }
+                        .apply { textSize=11.5f; minHeight=dp(26); setPadding(dp(8),dp(3),dp(8),dp(3)) }
                     head.addView(clearHistory,lp(-2,-2))
                     block.addView(head)
                     val items=history.take(4).map { entry ->
                         button("${entry.type.label} · ${entry.query}") { runSearch(entry.query,entry.type) }.apply {
-                            textSize=13f; minHeight=dp(32); setPadding(dp(10),dp(4),dp(10),dp(4)); gravity=Gravity.CENTER_VERTICAL
+                            textSize=12f; minHeight=dp(28); setPadding(dp(8),dp(3),dp(8),dp(3)); gravity=Gravity.CENTER_VERTICAL
                             maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
                         }
                     }
                     items.forEachIndexed { index,item ->
-                        block.addView(item,lp(-1,-2).apply { bottomMargin=dp(4) })
+                        block.addView(item,lp(-1,-2).apply { bottomMargin=dp(3) })
                         item.nextFocusUpId=if(index==0) clearHistory.id else items[index-1].id
                     }
                     historyItems=items
                     if(history.size>4) {
                         lateinit var all: TextView
-                        all=button("全部历史（${history.size}）›") { showSearchHistory(all) }.apply { textSize=12f; minHeight=dp(30); setPadding(dp(10),dp(4),dp(10),dp(4)) }
+                        all=button("全部历史（${history.size}）›") { showSearchHistory(all) }.apply { textSize=11.5f; minHeight=dp(26); setPadding(dp(8),dp(3),dp(8),dp(3)) }
                         block.addView(all,lp(-1,-2)); historyItems=items+all
                     }
                     leftColumn.addView(block)
@@ -1553,16 +1583,16 @@ class MainActivity: Activity() {
                     clearHistory.nextFocusUpId=(keyboardLastLabel?.let { keyViews[it] } ?: del).id
                 }
                 val midScroll=ScrollView(this).apply { isVerticalScrollBarEnabled=false; clipToPadding=false }
-                val midColumn=column().apply { setPadding(0,dp(2),dp(10),0) }
+                val midColumn=column().apply { setPadding(0,dp(2),dp(8),0) }
                 midScroll.addView(midColumn)
                 val rightColumn=column()
                 if(mode==3) {
                     suggestRow=midColumn; suggestVertical=true; suggestScrollRef=midScroll
-                    contentRow.addView(leftScroll,lp(if(roomy) dp(380) else dp(300),-1))
-                    contentRow.addView(midScroll,lp(if(roomy) dp(190) else dp(150),-1))
+                    contentRow.addView(leftScroll,lp(dp(leftColDp),-1))
+                    contentRow.addView(midScroll,lp(dp(midColDp),-1))
                     contentRow.addView(rightColumn,lp(0,-1).apply { weight=1f })
                 } else {
-                    contentRow.addView(leftScroll,lp(dp(340),-1))
+                    contentRow.addView(leftScroll,lp(dp(300),-1))
                     contentRow.addView(rightColumn,lp(0,-1).apply { weight=1f })
                     val suggestScroll=HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; isFocusable=false }
                     val suggestLine=row(); suggestScroll.addView(suggestLine); suggestRow=suggestLine; suggestVertical=false
@@ -1576,34 +1606,43 @@ class MainActivity: Activity() {
             azLastRow.forEach { it.nextFocusDownId=historyFirst?.id ?: View.NO_ID }
             }
         } else if(tab==2) {
-            val heading=row().apply { setPadding(0,dp(8),0,dp(6)) }
+            val heading=row().apply { setPadding(0,dp(2),0,dp(4)); gravity=Gravity.CENTER_VERTICAL }
             aiEntry=null; aiBack=null; aiGenreButton=null
             newReleaseEntry=null; newReleaseBack=null; newReleaseWindowButton=null
             // 这三个按钮只在部分子视图里存在，重建时先清空，避免焦点链指向已经拆掉的旧按钮
             rankSwitch=null; rankRefresh=null
-            heading.addView(text(when { newRelease -> "新剧上新"; aiCatalog -> "AI剧 · 全部分类"; else -> "${rankBoard.label}热播榜" },25f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
+            heading.addView(text(when { newRelease -> "新剧上新"; aiCatalog -> "AI剧 · 全部分类"; else -> "${rankBoard.label}热播榜" },17f).apply { setTypeface(null,Typeface.BOLD) },lp(-2,-2))
+            val defaultSource=when {
+                newRelease -> "红果${rankBoard.label} · 最新上架 · ${newReleaseLabel()}"
+                aiCatalog -> "红果AI剧分类"
+                else -> "红果${rankBoard.label}热播榜"
+            }
+            val loadingText=when { newRelease -> "正在读取最新上架…"; aiCatalog -> "正在读取AI剧分类…"; else -> "正在读取最新榜单…" }
+            rankSubtitle=text(if(load) loadingText else ranking?.updatedText?.ifBlank { defaultSource } ?: defaultSource,11.5f,muted)
+                .apply { maxLines=1; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(10),0,dp(8),0) }
+            heading.addView(rankSubtitle,lp(0,-2).apply { weight=1f })
             if(newRelease) {
-                newReleaseBack=addButton(heading,"‹ 返回${rankBoard.label}榜") {
+                newReleaseBack=compactButton(heading,"‹ 返回${rankBoard.label}榜") {
                     newRelease=false; page=1; catalog=emptyList(); hasMore=false; ranking=null; catalogFocus=""
                     discoveryCursor=null; discoverySelection=DiscoverySelection()
                     tabState.remove(2); tabFocus.remove(2); pendingNewReleaseFocus="back"; showCatalog(true)
                 }.apply { nextFocusUpId=nav[tab].id }
-                newReleaseWindowButton=addButton(heading,"时间 · ${newReleaseLabel()}") { showNewReleaseWindowPicker() }
+                newReleaseWindowButton=compactButton(heading,"时间 · ${newReleaseLabel()}") { showNewReleaseWindowPicker() }
                     .apply { nextFocusUpId=nav[tab].id }
-                rankRefresh=addButton(heading,"刷新") {
+                rankRefresh=compactButton(heading,"刷新") {
                     page=1; catalogFocus=""; discoveryCursor=null; discoverySelection=newReleaseSelection()
                     pendingNewReleaseFocus="refresh"; showCatalog(true)
                 }.apply { nextFocusUpId=nav[tab].id }
             } else if(aiCatalog) {
-                aiBack=addButton(heading,"‹ 返回AI剧榜") {
+                aiBack=compactButton(heading,"‹ 返回AI剧榜") {
                     aiCatalog=false; aiGenre=null; page=1; catalogFocus=""; tabState.remove(2); tabFocus.remove(2); showCatalog(true)
                     aiBack?.post { if(aiBack?.isAttachedToWindow==true) aiBack?.requestFocus() }
                 }.apply { nextFocusUpId=nav[tab].id }
-                aiGenreButton=addButton(heading,aiGenre?.let { "题材 · ${it.name}" } ?: "题材") { showGenrePicker() }
+                aiGenreButton=compactButton(heading,aiGenre?.let { "题材 · ${it.name}" } ?: "题材") { showGenrePicker() }
                     .apply { nextFocusUpId=nav[tab].id }
             } else {
                 // 上新视图用分类接口的「最新上架 + 时间窗」，与网页榜单是两条数据通路，因此单独给入口
-                newReleaseEntry=addButton(heading,"上新") {
+                newReleaseEntry=compactButton(heading,"上新") {
                     newRelease=true; aiCatalog=false; aiGenre=null
                     page=1; catalog=emptyList(); hasMore=false; ranking=null; catalogFocus=""
                     discoveryCursor=null; discoverySelection=newReleaseSelection(); pendingNewReleaseFocus=null
@@ -1612,54 +1651,46 @@ class MainActivity: Activity() {
                 }.apply { nextFocusUpId=nav[tab].id }
                 if(rankBoard==RankBoard.AI) {
                     // 只有 AI 剧榜提供分类浏览入口，其余榜单保持原有切换/刷新两个按钮
-                    aiEntry=addButton(heading,"全部分类") {
+                    aiEntry=compactButton(heading,"全部分类") {
                         aiCatalog=true; aiGenre=null; page=1; catalogFocus=""; tabState.remove(2); tabFocus.remove(2); showCatalog(true)
                         aiEntry?.post { if(aiEntry?.isAttachedToWindow==true) aiEntry?.requestFocus() }
                     }.apply { nextFocusUpId=nav[tab].id }
                 }
-                rankSwitch=addButton(heading,"看${nextRankBoard().label}榜") {
+                rankSwitch=compactButton(heading,"看${nextRankBoard().label}榜") {
                     rankBoard=nextRankBoard()
                     page=1; catalogFocus=""; tabState.remove(2); tabFocus.remove(2); showCatalog(true)
                     // 重建期间网格被清空，焦点必须落回按钮，否则会丢到不可见区域
                     rankSwitch?.post { if(rankSwitch?.isAttachedToWindow==true) rankSwitch?.requestFocus() }
                 }.apply { nextFocusUpId=nav[tab].id }
-                rankRefresh=addButton(heading,"刷新榜单") { page=1; catalogFocus=""; showCatalog(true)
+                rankRefresh=compactButton(heading,"刷新榜单") { page=1; catalogFocus=""; showCatalog(true)
                     rankRefresh?.post { if(rankRefresh?.isAttachedToWindow==true) rankRefresh?.requestFocus() }
                 }.apply { nextFocusUpId=nav[tab].id }
             }
             container.addView(heading)
-            val defaultSource=when {
-                newRelease -> "来源：红果${rankBoard.label} · 最新上架 · ${newReleaseLabel()}"
-                aiCatalog -> "来源：红果AI剧分类"
-                else -> "来源：红果${rankBoard.label}热播榜"
-            }
-            val loadingText=when { newRelease -> "正在读取最新上架…"; aiCatalog -> "正在读取AI剧分类…"; else -> "正在读取最新榜单…" }
-            rankSubtitle=text(if(load) loadingText else ranking?.updatedText?.ifBlank { defaultSource } ?: defaultSource,13f,muted)
-                .apply { setPadding(0,0,0,dp(8)) }
-            container.addView(rankSubtitle)
             nav.forEach { it.nextFocusDownId=(when { newRelease -> newReleaseBack ?: newReleaseWindowButton; aiCatalog -> aiBack ?: aiGenreButton; else -> newReleaseEntry ?: aiEntry ?: rankSwitch })?.id ?: View.NO_ID }
         } else if(tab>2) {
             if(tab!=3 && favoriteManage) { favoriteManage=false; favoriteSelected.clear() }
-            val heading=row().apply { setPadding(0,dp(14),0,dp(6)) }
-            heading.addView(text(if(tab==3) if(favoriteManage) "管理收藏" else "我的收藏" else "最近观看",25f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
+            // 将「最近观看/收藏」分段与页头操作按钮合到同一紧凑行，省掉大号标题与重复行
+            val heading=mineToolbar ?: row().apply { setPadding(0,dp(2),0,dp(4)); gravity=Gravity.CENTER_VERTICAL }
+            if(segmentChips.isEmpty()) heading.addView(text(if(tab==3) if(favoriteManage) "管理收藏" else "我的收藏" else "最近观看",17f).apply { setTypeface(null,Typeface.BOLD) },lp(-2,-2))
+            heading.addView(Space(this),lp(0,1).apply { weight=1f })
+            val mineRightButtons=mutableListOf<View>()
             if(tab==3 && !favoriteManage) {
-                favoriteCheck=addButton(heading,"检查更新") {
+                favoriteCheck=compactButton(heading,"检查更新") {
                     if(favoriteMonitor.running) Toast.makeText(this,L10n.tr("正在检查收藏更新…"),Toast.LENGTH_SHORT).show()
                     else if(library.favorites().isEmpty() && !accountManager.signedIn) Toast.makeText(this,L10n.tr("先收藏几部剧，再来检查更新"),Toast.LENGTH_SHORT).show()
                     else {
-                        // 本机收藏逐部查详情；云端收藏顺带对账书架（0 额外请求），两个区一起更新
                         if(library.favorites().isNotEmpty()) favoriteMonitor.check(force=true)
                         if(accountManager.signedIn && !accountManager.isBusy) accountManager.refreshFavorites()
                         Toast.makeText(this,L10n.tr("开始检查收藏更新…"),Toast.LENGTH_SHORT).show()
                     }
-                }.apply { nextFocusUpId=nav[tab].id }
-                favoriteManageButton=addButton(heading,"管理") {
+                }.apply { nextFocusUpId=nav[tab].id; mineRightButtons+=this }
+                favoriteManageButton=compactButton(heading,"管理") {
                     favoriteManage=true; favoriteSelected.clear(); showCatalog()
-                }.apply { nextFocusUpId=nav[tab].id }
+                }.apply { nextFocusUpId=nav[tab].id; mineRightButtons+=this }
             }
             if(tab==3 && !favoriteManage && accountManager.signedIn) {
-                // 云端收藏与最近观看页同款：只读展示 + 本机收藏手动推云端
-                favoriteCloudRefresh=addButton(heading,"刷新云端收藏") {
+                favoriteCloudRefresh=compactButton(heading,"刷新云端") {
                     if(accountManager.isBusy) Toast.makeText(this,L10n.tr("账号操作进行中，请稍候"),Toast.LENGTH_SHORT).show()
                     else {
                         Toast.makeText(this,L10n.tr("正在刷新云端收藏…"),Toast.LENGTH_SHORT).show()
@@ -1669,11 +1700,11 @@ class MainActivity: Activity() {
                         main.postDelayed({ favoriteCloudRefresh?.takeIf { it.isAttachedToWindow }?.requestFocus() }, 600)
                     }
                 }.apply {
-                    id=View.generateViewId()
-                    nextFocusUpId=nav[tab].id
+                    id=View.generateViewId(); nextFocusUpId=nav[tab].id
                     if(accountManager.isBusy) { isEnabled=false; alpha=.4f }
+                    mineRightButtons+=this
                 }
-                favoriteCloudSync=addButton(heading,"同步到云端") {
+                favoriteCloudSync=compactButton(heading,"同步云端") {
                     accountManager.syncFavoritesToCloud { pushed,skipped,failed ->
                         val message=buildString {
                             append(if(pushed>0) "已上传 $pushed 部到云端" else "云端已是最新，无需上传")
@@ -1683,29 +1714,28 @@ class MainActivity: Activity() {
                         tvTools.info("收藏同步完成",message,favoriteCloudSync)
                     }
                 }.apply {
-                    id=View.generateViewId()
-                    nextFocusUpId=nav[tab].id
+                    id=View.generateViewId(); nextFocusUpId=nav[tab].id
                     if(accountManager.isBusy) { isEnabled=false; alpha=.4f }
+                    mineRightButtons+=this
                 }
             }
             if(tab==3 && favoriteManage) {
-                favoriteSelectAll=addButton(heading,if(favoriteSelected.size==catalog.size && catalog.isNotEmpty()) "取消全选" else "全选") {
+                favoriteSelectAll=compactButton(heading,if(favoriteSelected.size==catalog.size && catalog.isNotEmpty()) "取消全选" else "全选") {
                     if(favoriteSelected.size==catalog.size) favoriteSelected.clear() else catalog.forEach { favoriteSelected+=it.id }
                     catalogAdapter?.notifyDataSetChanged(); refreshFavoriteManageBar()
-                }.apply { nextFocusUpId=nav[tab].id }
-                favoriteRemove=addButton(heading,"取消收藏所选（${favoriteSelected.size}）") {
+                }.apply { nextFocusUpId=nav[tab].id; mineRightButtons+=this }
+                favoriteRemove=compactButton(heading,"取消收藏（${favoriteSelected.size}）") {
                     val targets=catalog.filter { it.id in favoriteSelected }
-                    if(targets.isEmpty()) return@addButton
+                    if(targets.isEmpty()) return@compactButton
                     tvTools.confirm("取消收藏","将取消收藏选中的 ${targets.size} 部剧，观看记录会保留。",favoriteRemove) {
                         targets.forEach { library.toggle(it) }
                         favoriteSelected.clear(); favoriteManage=false; catalogFocus=""; showCatalog()
                     }
-                }.apply { nextFocusUpId=nav[tab].id; isEnabled=favoriteSelected.isNotEmpty(); alpha=if(isEnabled) 1f else .4f }
-                addButton(heading,"退出管理") { favoriteManage=false; favoriteSelected.clear(); showCatalog() }.apply { nextFocusUpId=nav[tab].id }
+                }.apply { nextFocusUpId=nav[tab].id; isEnabled=favoriteSelected.isNotEmpty(); alpha=if(isEnabled) 1f else .4f; mineRightButtons+=this }
+                compactButton(heading,"退出管理") { favoriteManage=false; favoriteSelected.clear(); showCatalog() }.apply { nextFocusUpId=nav[tab].id; mineRightButtons+=this }
             }
             if(tab==4 && accountManager.signedIn) {
-                // 手动刷新：只重新拉取云端记录，不写本机；云端记录只读，本机记录用右侧按钮上传
-                historyRefresh=addButton(heading,"刷新云端记录") {
+                historyRefresh=compactButton(heading,"刷新云端") {
                     if(accountManager.isBusy) Toast.makeText(this,L10n.tr("账号操作进行中，请稍候"),Toast.LENGTH_SHORT).show()
                     else {
                         Toast.makeText(this,L10n.tr("正在刷新云端记录…"),Toast.LENGTH_SHORT).show()
@@ -1715,12 +1745,11 @@ class MainActivity: Activity() {
                         main.postDelayed({ historyRefresh?.takeIf { it.isAttachedToWindow }?.requestFocus() }, 600)
                     }
                 }.apply {
-                    id=View.generateViewId()
-                    nextFocusUpId=nav[tab].id
+                    id=View.generateViewId(); nextFocusUpId=nav[tab].id
                     if(accountManager.isBusy) { isEnabled=false; alpha=.4f }
+                    mineRightButtons+=this
                 }
-                // 手动同步：本机记录推到云端；云端记录只读，不在这里提供删除
-                historySync=addButton(heading,"同步到云端") {
+                historySync=compactButton(heading,"同步云端") {
                     accountManager.syncLocalToCloud { pushed,skipped,failed ->
                         val message=buildString {
                             append(if(pushed>0) "已上传 $pushed 部到云端" else "云端已是最新，无需上传")
@@ -1730,72 +1759,74 @@ class MainActivity: Activity() {
                         tvTools.info("同步完成",message,historySync)
                     }
                 }.apply {
-                    id=View.generateViewId()
-                    nextFocusUpId=nav[tab].id
+                    id=View.generateViewId(); nextFocusUpId=nav[tab].id
                     if(accountManager.isBusy) { isEnabled=false; alpha=.4f }
+                    mineRightButtons+=this
                 }
             }
             if(tab==4 && library.history().isNotEmpty()) {
-                historyManage=addButton(heading,"管理记录") {
+                historyManage=compactButton(heading,"管理记录") {
                     val rows=library.history()
                     tvTools.choose("选择要管理的观看记录",rows.map { it.series.title },historyManage,{ index -> manageHistory(rows[index].series,historyManage) },"清空记录",onExtra={
                         tvTools.confirm("清空观看记录","将删除本机所有观看进度，收藏会保留。",historyManage) { library.clearHistory(); catalogFocus=""; showCatalog() }
                     })
-                }.apply { id=View.generateViewId(); nextFocusUpId=nav[tab].id }
+                }.apply { id=View.generateViewId(); nextFocusUpId=nav[tab].id; mineRightButtons+=this }
+            }
+            val topMineChain=segmentChips+mineRightButtons
+            topMineChain.forEachIndexed { index,item ->
+                item.nextFocusUpId=nav[tab].id
+                item.nextFocusLeftId=topMineChain.getOrNull(index-1)?.id ?: item.id
+                item.nextFocusRightId=topMineChain.getOrNull(index+1)?.id ?: item.id
             }
             container.addView(heading)
-            if(tab==3 && !favoriteManage) {
-                // 排序行：管理模式隐藏；收藏页任意位置按菜单键也可循环切换排序
-                val sortRow=row().apply { setPadding(0,0,0,dp(6)) }
-                sortRow.addView(text("排序",13f,muted).apply { setPadding(dp(4),0,dp(6),0) })
-                val sortOptions=listOf("update" to "最近更新","watch" to "最近观看","name" to "名称")
-                favoriteSortButtons=sortOptions.mapIndexed { index,(key,label) ->
-                    addButton(sortRow,label,library.favoriteSort==key) {
-                        if(library.favoriteSort!=key) { library.favoriteSort=key; showCatalog(); favoriteSortButtons.getOrNull(index)?.let { btn -> btn.post { if(btn.isAttachedToWindow) btn.requestFocus() } } }
-                    }.apply { nextFocusUpId=favoriteCheck?.id ?: nav[tab].id; minHeight=dp(36); setPadding(dp(12),dp(6),dp(12),dp(6)) }
-                }
-                // 行内左右显式接线：最右不再被默认焦点搜索带到 tab 栏
-                favoriteSortButtons.forEachIndexed { index,btn ->
-                    btn.nextFocusLeftId=favoriteSortButtons[(index-1).coerceAtLeast(0)].id
-                    btn.nextFocusRightId=favoriteSortButtons[(index+1).coerceAtMost(favoriteSortButtons.lastIndex)].id
-                }
-                favoriteSortFirst=favoriteSortButtons.firstOrNull()
-                container.addView(sortRow)
-            }
             if(tab==3) {
-                favoriteStatus=text(if(favoriteManage) "已选 ${favoriteSelected.size} 部 · 确认键勾选/取消 · 返回键退出管理" else favoriteMonitor.status,13f,muted).apply { setPadding(0,0,0,dp(6)) }; container.addView(favoriteStatus)
+                // 排序、分组筛选与状态文案合为一条紧凑副栏，把两倍以上的空间让给海报网格
+                val subRow=row().apply { setPadding(0,0,0,dp(4)); gravity=Gravity.CENTER_VERTICAL }
+                val subControls=mutableListOf<View>()
+                if(!favoriteManage) {
+                    subRow.addView(text("排序",11.5f,muted).apply { setPadding(dp(2),0,dp(5),0) })
+                    val sortOptions=listOf("update" to "最近更新","watch" to "最近观看","name" to "名称")
+                    favoriteSortButtons=sortOptions.mapIndexed { index,(key,label) ->
+                        compactButton(subRow,label,library.favoriteSort==key) {
+                            if(library.favoriteSort!=key) { library.favoriteSort=key; showCatalog(); favoriteSortButtons.getOrNull(index)?.let { btn -> btn.post { if(btn.isAttachedToWindow) btn.requestFocus() } } }
+                        }.apply { nextFocusUpId=segmentFirst?.id ?: favoriteCheck?.id ?: nav[tab].id; minHeight=dp(26); textSize=11.5f; setPadding(dp(9),dp(3),dp(9),dp(3)); subControls+=this }
+                    }
+                    favoriteSortFirst=favoriteSortButtons.firstOrNull()
+                    val groups=library.groups()
+                    if(favoriteGroupFilter!=null && favoriteGroupFilter !in groups) favoriteGroupFilter=null
+                    if(groups.isNotEmpty()) {
+                        subRow.addView(text("分组",11.5f,muted).apply { setPadding(dp(8),0,dp(5),0) })
+                        val options=listOf<String?>(null)+groups
+                        favoriteFilterButtons=options.mapIndexed { index,group ->
+                            compactButton(subRow,group ?: "全部",favoriteGroupFilter==group) {
+                                favoriteGroupFilter=group; favoriteFilterFocus=index; showCatalog(focusFilter=true)
+                            }.apply { nextFocusUpId=segmentFirst?.id ?: favoriteCheck?.id ?: nav[tab].id; minHeight=dp(26); textSize=11.5f; setPadding(dp(9),dp(3),dp(9),dp(3)); subControls+=this }
+                        }
+                        favoriteFilterFirst=favoriteFilterButtons.first()
+                    }
+                }
+                subControls.forEachIndexed { index,btn ->
+                    btn.nextFocusLeftId=subControls.getOrNull(index-1)?.id ?: btn.id
+                    btn.nextFocusRightId=subControls.getOrNull(index+1)?.id ?: btn.id
+                }
+                favoriteStatus=text(if(favoriteManage) "已选 ${favoriteSelected.size} 部 · 确认键勾选/取消 · 返回键退出管理" else favoriteMonitor.status,11.5f,muted)
+                    .apply { maxLines=1; ellipsize=TextUtils.TruncateAt.END; gravity=Gravity.END; setPadding(dp(8),0,0,0) }
+                subRow.addView(favoriteStatus,lp(0,-2).apply { weight=1f })
+                container.addView(subRow)
             }
         }
         // 三栏/两栏搜索页的结果区已在 contentRow 内挂载，其余页面走全宽纵向容器
         val body=searchBody ?: column().also { container.addView(it,lp(-1,0).apply { weight=1f }) }
-        if(tab==3) {
-            val groups=library.groups()
-            if(favoriteGroupFilter!=null && favoriteGroupFilter !in groups) favoriteGroupFilter=null
-            if(groups.isNotEmpty() && !favoriteManage) {
-                val filterRow=row().apply { setPadding(0,0,0,dp(6)) }
-                val options=listOf<String?>(null)+groups
-                favoriteFilterButtons=options.mapIndexed { index,group ->
-                    addButton(filterRow,group ?: "全部",favoriteGroupFilter==group) {
-                        favoriteGroupFilter=group; favoriteFilterFocus=index; showCatalog(focusFilter=true)
-                    }.apply { nextFocusUpId=favoriteSortFirst?.id ?: favoriteCheck?.id ?: nav[tab].id }
-                }
-                favoriteFilterFirst=favoriteFilterButtons.first()
-                container.addView(filterRow,container.indexOfChild(favoriteStatus))
-            }
-        }
-        // 分段与页面首个可操作控件互连：导航 ↓ 分段，分段 ↓ 内容，焦点从内容 ↑ 可回到分段
+        // 分段与页面首个可操作控件互连：导航 ↓ 分段，分段 ↓ 排序行或网格
         if(segmentChips.isNotEmpty()) {
-            val firstControl: View?=when(tab) {
-                3 -> if(favoriteManage) favoriteSelectAll else favoriteSortFirst ?: favoriteFilterFirst ?: favoriteCheck
-                else -> historyRefresh ?: historySync ?: historyManage
+            val downTarget: View?=when(tab) {
+                3 -> if(favoriteManage) null else favoriteSortFirst ?: favoriteFilterFirst
+                else -> null
             }
-            segmentChips.forEachIndexed { index,item ->
-                item.nextFocusUpId=nav[tab].id
-                item.nextFocusLeftId=segmentChips[(index-1).coerceAtLeast(0)].id
-                item.nextFocusRightId=segmentChips[(index+1).coerceAtMost(segmentChips.lastIndex)].id
-                item.nextFocusDownId=firstControl?.id ?: View.NO_ID
+            segmentChips.forEach { item ->
+                item.nextFocusDownId=downTarget?.id ?: View.NO_ID
             }
-            nav.forEach { it.nextFocusDownId=segmentChips.first().id }
+            nav.forEach { it.nextFocusDownId=segmentChipsByTab[tab]?.id ?: segmentChips.first().id }
         }
         if(localCatalog()) {
             catalog=localItems(); ranking=null; page=1; hasMore=false
@@ -1805,11 +1836,16 @@ class MainActivity: Activity() {
         } else if(load && tab==2 && newRelease) {
             loadNewRelease(body)
         } else if(load) {
-            if(tab==0) catalogGrid(body,focusNav,focusType,loading=true)
-            else { message(body,"正在加载…"); if(focusType) typeButtons[library.contentType]?.requestFocus() else nav[tab].requestFocus() }
+            if(tab==0) catalogGrid(body,focusNav,focusType,loading=true,focusGenrePicker=focusGenrePicker)
+            else {
+                message(body,"正在加载…")
+                if(focusGenrePicker) genrePickerAnchor()?.requestFocus()
+                else if(focusType) typeButtons[library.contentType]?.requestFocus() else nav[tab].requestFocus()
+            }
             val requestTab=tab; val requestPage=page; val requestQuery=query; val requestType=library.contentType
             val requestBoard=rankBoard; val requestGenre=if(requestTab==0) genre else null
             val requestAi=if(requestTab==2) aiCatalog else false; val requestAiGenre=if(requestAi) aiGenre else null
+            if(requestTab==0 && requestPage==1 && requestGenre==null) homeRefreshing=true
             work({
                 val result=when(requestTab) {
                     0 -> repository.home(requestPage,requestType,requestGenre)
@@ -1818,17 +1854,30 @@ class MainActivity: Activity() {
                 }
                 result
             }, { result ->
-                if(requestTab==0 && requestPage==1 && requestGenre==null) library.cacheHome(requestType,result.items,result.hasMore)
-                if(requestTab==0 && requestPage==1 && requestGenre==null && (homeFromCache || tvTools.showing || updater.showing)) {
-                    homeScreen?.refresh?.text=L10n.tr("热门已更新 · 按确认查看")
-                    homeScreen?.refresh?.setOnClickListener { catalog=result.items; hasMore=result.hasMore; ranking=result.ranking; showCatalog() }
+                if(requestTab==0 && requestPage==1 && requestGenre==null) {
+                    homeRefreshing=false
+                    library.cacheHome(requestType,result.items,result.hasMore)
+                    homeRefreshButton?.text=L10n.tr("刷新")
+                }
+                if(requestTab==0 && requestPage==1 && requestGenre==null && homeFromCache) {
+                    val userDeep=gridFocusOwned && catalogFocusPos>=gridColumns*2+4
+                    val changed=result.items.map { it.id }!=catalog.map { it.id }
+                    if(!tvTools.showing && !updater.showing && page==1 && collection==null && !userDeep && changed) {
+                        catalog=result.items; hasMore=result.hasMore; ranking=result.ranking
+                        val keepNav=nav.any { it.hasFocus() }; val keepType=typeButtons.values.any { it.hasFocus() }
+                        val keepGenre=genrePickerAnchor()?.hasFocus()==true || genrePicker?.isShowing==true
+                        body.removeAllViews(); catalogGrid(body,keepNav || focusNav,keepType || focusType,keepViewport=true,focusGenrePicker=keepGenre)
+                    } else {
+                        hasMore=result.hasMore
+                    }
                 } else {
                     catalog=result.items; hasMore=result.hasMore; ranking=result.ranking
                     // 手机输入的精确剧名搜索零结果时自动恢复联想，帮助用户纠正剧名
                     if(requestTab==1 && result.items.isEmpty()) { phoneSearched=false; scheduleSuggest() }
                     val keepNav=nav.any { it.hasFocus() }; val keepType=typeButtons.values.any { it.hasFocus() }
+                    val keepGenre=genrePickerAnchor()?.hasFocus()==true || genrePicker?.isShowing==true
                     if(requestTab==2) rankSubtitle?.text=if(requestAi) "来源：红果AI剧分类" else ranking?.updatedText?.ifBlank { "来源：红果${rankBoard.label}热播榜" } ?: "来源：红果${rankBoard.label}热播榜"
-                    body.removeAllViews(); catalogGrid(body,keepNav || focusNav,keepType || focusType)
+                    body.removeAllViews(); catalogGrid(body,keepNav || focusNav,keepType || focusType,focusGenrePicker=keepGenre)
                     // 从「上新」退回榜单后，焦点要落回「上新」入口而不是首张卡片
                     if(requestTab==2 && pendingNewReleaseFocus!=null) catalogRecycler?.postDelayed({ consumePendingNewReleaseFocus() },80)
                     // 搜索完成后焦点落结果首卡；零结果回输入框，避免页面重建后焦点丢失
@@ -1840,9 +1889,12 @@ class MainActivity: Activity() {
                 }
             }, { problem ->
                 if(requestTab==0 && requestPage==1 && requestGenre==null) {
-                    homeScreen?.refresh?.text=if(catalog.isNotEmpty()) "当前显示上次内容 · 联网后按确认刷新" else "热门暂时无法加载 · 按确认重试"
-                    homeScreen?.refresh?.setOnClickListener { showCatalog(true) }
-                    return@work
+                    homeRefreshing=false
+                    homeRefreshButton?.text=L10n.tr("重试")
+                    if(catalog.isNotEmpty()) {
+                        Toast.makeText(this,L10n.tr("热门更新失败，当前显示上次内容"),Toast.LENGTH_SHORT).show()
+                        return@work
+                    }
                 }
                 catalog=emptyList(); hasMore=false; ranking=null; rankSubtitle?.text=if(requestAi) "AI剧分类加载失败" else "榜单加载失败"; if(requestTab==2) pendingNewReleaseFocus=null
                 // 搜索失败时焦点回输入框，避免页面重建后焦点丢失
@@ -1861,47 +1913,51 @@ class MainActivity: Activity() {
         // 页面重建后初始化联想区：回显点击联想词前的列表，或无词时收起中栏
         if(tab==1 && !advancedSearch) fetchSuggest()
     }
-    private fun catalogGrid(body: LinearLayout,focusNav: Boolean,focusType: Boolean=false,loading: Boolean=false,focusFilter: Boolean=false,keepViewport: Boolean=false,focusSegment: Boolean=false) {
+    private fun catalogGrid(body: LinearLayout,focusNav: Boolean,focusType: Boolean=false,loading: Boolean=false,focusFilter: Boolean=false,keepViewport: Boolean=false,focusSegment: Boolean=false,focusGenrePicker: Boolean=false) {
         // keepViewport：后台事件（云端数据到达）触发的重建，用户可能正在浏览页面。
         // 此时不走 catalogFocus 优先的常规恢复——鼠标滚轮不移动焦点，catalogFocus 停在进页首卡，
         // 常规恢复会把整屏弹回顶部（issue #19.2）；改按 scrollPositions+scrollOffsets 原位恢复。
         // hadGridFocus 必须在下方 gridFocusOwned=false 之前捕获：焦点原在网格内才回网格。
         val hadGridFocus=gridFocusOwned
-        if(tab==0 && page==1 && collection==null && genre==null) { renderHome(body,focusNav,focusType,loading); return }
+        val genreAnchor=if(focusGenrePicker) genrePickerAnchor() else null
+        val isHomeWall=tab==0 && collection==null && genre==null
+        if(isHomeWall) homeUpdateCount=library.updatedFavorites()
         collectionBack=null; genreClear=null
         if(collection!=null) {
-            val heading=row()
-            collectionBack=addButton(heading,"‹ 返回首页") { leaveCollection(); showCatalog() }.apply {
+            val heading=row().apply { setPadding(0,dp(2),0,dp(4)); gravity=Gravity.CENTER_VERTICAL }
+            collectionBack=compactButton(heading,"‹ 返回首页") { leaveCollection(); showCatalog() }.apply {
                 nextFocusUpId=typeButtons[library.contentType]?.id ?: nav[tab].id
                 nextFocusDownId=id
             }
-            heading.addView(text(when(collection) { "later" -> "稍后看"; "updates" -> "收藏有更新"; "hot" -> "热门发现"; else -> "接着看" },22f))
+            heading.addView(text(when(collection) { "later" -> "稍后看"; "updates" -> "收藏有更新"; "hot" -> "热门发现"; else -> "接着看" },17f).apply { setTypeface(null,Typeface.BOLD) })
             body.addView(heading)
             typeButtons.values.forEach { it.nextFocusDownId=collectionBack!!.id }
         }
         val focusGenre=if(tab==2 && aiCatalog) aiGenre else genre
         catalogPageKey="$tab:${if(aiCatalog) "ai" else ""}:${if(newRelease) "new-${newReleaseWindow}" else ""}:${collection.orEmpty()}:${focusGenre?.slug.orEmpty()}:$page:$query${if(tab==1 && advancedSearch) ":discovery:${discoverySelection.values}" else ""}"
         if(tab==0 && genre!=null) {
-            val bar=row().apply { setPadding(0,0,0,dp(6)) }
-            bar.addView(text("题材 · ${genre?.name}",16f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
-            genreClear=addButton(bar,"全部题材") { genre=null; page=1; catalogFocus=""; tabState.remove(0); tabFocus.remove(0); showCatalog(true) }
+            val bar=row().apply { setPadding(0,0,0,dp(4)); gravity=Gravity.CENTER_VERTICAL }
+            bar.addView(text("题材 · ${genre?.name}",14f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
+            genreClear=compactButton(bar,"全部题材") { genre=null; page=1; catalogFocus=""; tabState.remove(0); tabFocus.remove(0); showCatalog(true) }
                 .apply { nextFocusUpId=genreButton?.id ?: typeButtons[library.contentType]?.id ?: nav[tab].id }
             body.addView(bar)
             typeButtons.values.forEach { it.nextFocusDownId=genreClear!!.id }
             genreButton?.nextFocusDownId=genreClear!!.id
         }
         if(tab==2 && aiCatalog && aiGenre!=null) {
-            val bar=row().apply { setPadding(0,0,0,dp(6)) }
-            bar.addView(text("题材 · ${aiGenre?.name}",16f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
-            genreClear=addButton(bar,"全部题材") { aiGenre=null; page=1; catalogFocus=""; tabState.remove(2); tabFocus.remove(2); showCatalog(true) }
+            val bar=row().apply { setPadding(0,0,0,dp(4)); gravity=Gravity.CENTER_VERTICAL }
+            bar.addView(text("题材 · ${aiGenre?.name}",14f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
+            genreClear=compactButton(bar,"全部题材") { aiGenre=null; page=1; catalogFocus=""; tabState.remove(2); tabFocus.remove(2); showCatalog(true) }
                 .apply { nextFocusUpId=aiGenreButton?.id ?: nav[tab].id }
             body.addView(bar)
             aiGenreButton?.nextFocusDownId=genreClear!!.id
         }
         val preview=SeriesPreview(this); selectionPreview=preview; body.addView(preview)
+        val cols=if(tab==1 && !advancedSearch) searchColumns else gridColumns
         val displayed=mutableListOf<Series>()
-        displayed+=if(localCatalog()) catalog else if(tab==0) catalog.filterNot { it.id in library.hidden() } else catalog
-        // 最近观看/收藏页：本机记录在前；登录且有云端数据时追加「云端记录/云端收藏」区，同剧可在两区各出现一次
+        val sectionHeaders=linkedMapOf<Int,String>()
+        val sectionMoreSlots=linkedMapOf<Int,MoreSlot>()
+        val homeMetaMap=mutableMapOf<Int,HomeCardMeta>()
         val cloudRows=if(tab==4 && collection==null && accountManager.signedIn) accountManager.cloudRows() else emptyList()
         val cloudFavs=if(tab==3 && !favoriteManage && collection==null && accountManager.signedIn) accountManager.cloudFavoriteRows() else emptyList()
         // 已登录但云端收藏还没拉到（启动时拉取失败等）：进页面顺手补拉一次，完成后 onAccountChanged 重建展示
@@ -1910,46 +1966,104 @@ class MainActivity: Activity() {
         // 云端收藏的续播角标来自云端观看记录：没拉到同样顺手补拉，拉到后经签名变化重建
         if(tab==3 && !favoriteManage && collection==null && accountManager.signedIn &&
             !accountManager.cloudHistoryLoaded && !accountManager.isBusy) accountManager.refreshHistory()
-        val cols=if(tab==1 && !advancedSearch) searchColumns else gridColumns
-        // 最近观看页本机记录默认折叠成两行：第二行末格是「查看全部」卡（与首页货架尾卡同款），
-        // 点开展开全部。不折叠时本机记录一长，要往下翻很久才到云端区（用户 2026-11-24）。
-        // 云端记录/云端收藏区不受影响，始终跟在折叠后的本机区后面。
-        var historyMore=false
-        val localTotal=displayed.size
-        if(tab==4 && collection==null && !historyShowAll && displayed.size>2*cols) {
-            while(displayed.size>2*cols-1) displayed.removeAt(displayed.size-1)
-            historyMore=true
+        var localCount=0
+        if(isHomeWall) {
+            // 首页滚动海报墙：上方本机快捷区（接着看 / 收藏有更新 / 稍后看）各自严格限 1 行（超出末格放「查看全部 ›」），
+            // 下方直接铺开 8 列「热门发现」无限滚动海报墙，并自动去重上方已出现的剧。
+            val shownIds=HashSet<String>()
+            fun currentAdapterPos()=displayed.size+sectionHeaders.size+sectionMoreSlots.size
+            fun addLocalRow(sectionKey: String,sectionTitle: String,items: List<Pair<Series,HomeCardMeta>>,onMore: ()->Unit) {
+                if(items.isEmpty()) return
+                sectionHeaders[currentAdapterPos()]=sectionTitle
+                val overflow=items.size>cols
+                val visible=if(overflow) items.take(cols-1) else items
+                visible.forEach { (s,meta) ->
+                    val idx=displayed.size
+                    displayed+=s
+                    homeMetaMap[idx]=meta
+                    shownIds+=s.id
+                }
+                if(overflow) {
+                    sectionMoreSlots[currentAdapterPos()]=MoreSlot("查看全部","$sectionTitle · 共 ${items.size} 部","查看全部$sectionTitle",onMore)
+                }
+            }
+            val recent=library.history().filterNot { library.watched(it.series.id) }
+            addLocalRow("resume","接着看",recent.map { p ->
+                val pct=if(p.duration>0) (p.position*100/p.duration).toInt().coerceIn(0,100) else null
+                p.series to HomeCardMeta("resume","第 ${p.episodeIndex+1} 集 · ${if(p.completed) "下一集" else formatTime(p.position)}",resume=true,progress=pct)
+            }) { showCollection("resume") }
+            val updates=library.favorites().filter { library.favoriteUpdate(it.id)?.hasUpdate == true }
+            addLocalRow("updates","收藏有更新",updates.map { s ->
+                s to HomeCardMeta("updates",library.favoriteLabel(s.id),resume=true)
+            }) { showCollection("updates") }
+            val later=library.later()
+            addLocalRow("later","稍后看",later.map { s ->
+                s to HomeCardMeta("later","稍后看 · 长按管理")
+            }) { showCollection("later") }
+            val hidden=library.hidden()
+            val hotItems=catalog.filter { it.id !in hidden && it.id !in shownIds }
+            if(hotItems.isNotEmpty()) {
+                sectionHeaders[currentAdapterPos()]="热门发现 · ${library.contentType.label}"
+                displayed+=hotItems
+            } else if(loading && displayed.isNotEmpty()) {
+                sectionHeaders[currentAdapterPos()]="热门发现 · 正在加载…"
+            }
+            if(hotItems.isNotEmpty() && !homeContentLogged) {
+                homeContentLogged=true
+                body.post { android.util.Log.i("HongguoTV","Home content ready cached=$homeFromCache elapsedMs=${android.os.SystemClock.elapsedRealtime()-activityStarted}") }
+            }
+            if(launchStarted>0) {
+                val started=launchStarted; launchStarted=0
+                body.post { android.util.Log.i("HongguoTV","Home displayed cached=$homeFromCache elapsedMs=${android.os.SystemClock.elapsedRealtime()-started}") }
+            }
+        } else {
+            displayed+=if(localCatalog()) catalog else if(tab==0) catalog.filterNot { it.id in library.hidden() } else catalog
+            var historyMore=false
+            val localTotal=displayed.size
+            if(tab==4 && collection==null && !historyShowAll && displayed.size>2*cols) {
+                while(displayed.size>2*cols-1) displayed.removeAt(displayed.size-1)
+                historyMore=true
+            }
+            localCount=displayed.size
+            if(cloudRows.isNotEmpty()) displayed+=cloudRows.map { it.series }
+            if(cloudFavs.isNotEmpty()) displayed+=cloudFavs.map { it.series }
+            if(cloudRows.isNotEmpty()) {
+                if(localCount>0) sectionHeaders[0]="本机记录"
+                if(historyMore) {
+                    val moreAdapterPos=localCount+(if(localCount>0) 1 else 0)
+                    sectionMoreSlots[moreAdapterPos]=MoreSlot("查看全部","本机记录 · 共 $localTotal 部","查看全部本机记录") {
+                        historyShowAll=true
+                        catalogFocus=displayed.getOrNull(2*cols-1)?.id ?: ""
+                        showCatalog()
+                    }
+                }
+                sectionHeaders[localCount+(if(localCount>0) 1 else 0)+(if(historyMore) 1 else 0)]="云端记录"
+            } else if(historyMore) {
+                sectionMoreSlots[localCount]=MoreSlot("查看全部","本机记录 · 共 $localTotal 部","查看全部本机记录") {
+                    historyShowAll=true
+                    catalogFocus=displayed.getOrNull(2*cols-1)?.id ?: ""
+                    showCatalog()
+                }
+            }
+            if(cloudFavs.isNotEmpty()) {
+                if(localCount>0) sectionHeaders[0]="本机收藏"
+                val cloudUpdates=library.updatedCloudFavorites()+library.cloudNewCount()
+                sectionHeaders[localCount+(if(localCount>0) 1 else 0)]="云端收藏"+if(cloudUpdates>0) " · $cloudUpdates 部有更新" else ""
+            }
         }
-        val localCount=displayed.size
-        if(cloudRows.isNotEmpty()) displayed+=cloudRows.map { it.series }
-        if(cloudFavs.isNotEmpty()) displayed+=cloudFavs.map { it.series }
         if(displayed.isEmpty()) {
             message(body,if(loading) "正在加载推荐…" else when(tab) { 1 -> if(advancedSearch) "当前条件下没有内容，可以换个条件或点「重置」" else if(query.isBlank()) "输入名称关键词，或用字母键拼首拼选择联想词" else "没有找到相关${library.contentType.label}，换个关键词试试"; 2 -> if(newRelease) "${newReleaseLabel()}内暂无${rankBoard.label}上新，按「时间」换成更长的范围" else "本页没有更多内容"; 3 -> if(favoriteGroupFilter!=null) "「$favoriteGroupFilter」分组暂无收藏" else "在剧集详情中选择收藏，喜欢的剧就会出现在这里"; 4 -> "播放过的剧集会自动保存在这里"; else -> "本页没有更多内容" })
             wireSearchPanel(null)
-            if(focusType) typeButtons[library.contentType]?.requestFocus() else if(focusFilter && favoriteFilterButtons.isNotEmpty()) favoriteFilterButtons[favoriteFilterFocus.coerceIn(0,favoriteFilterButtons.size-1)].requestFocus() else if(collectionBack!=null && !focusNav) collectionBack?.requestFocus() else nav[tab].requestFocus()
+            if(genreAnchor!=null) genreAnchor.requestFocus()
+            else if(focusType) typeButtons[library.contentType]?.requestFocus() else if(focusFilter && favoriteFilterButtons.isNotEmpty()) favoriteFilterButtons[favoriteFilterFocus.coerceIn(0,favoriteFilterButtons.size-1)].requestFocus() else if(collectionBack!=null && !focusNav) collectionBack?.requestFocus() else nav[tab].requestFocus()
             return
         }
         val adapter=CatalogAdapter(displayed,cols)
-        if(historyMore) { adapter.morePos=localCount+(if(localCount>0) 1 else 0); adapter.moreTotal=localTotal }
-        if(cloudRows.isNotEmpty()) {
-            adapter.cloudRows=cloudRows
-            adapter.cloudStart=localCount
-            adapter.headers=buildMap {
-                if(localCount>0) put(0,"本机记录")
-                // 「查看全部」卡占一格：云端区标题的 adapter 位置要再让一位
-                put(localCount+(if(localCount>0) 1 else 0)+(if(historyMore) 1 else 0),"云端记录")
-            }
-        }
-        if(cloudFavs.isNotEmpty()) {
-            adapter.cloudFavs=cloudFavs
-            adapter.cloudFavStart=localCount
-            adapter.headers=buildMap {
-                if(localCount>0) put(0,"本机收藏")
-                // 云端区标题聚合上新计数：进来一眼看到有多少部更新
-                val cloudUpdates=library.updatedCloudFavorites()+library.cloudNewCount()
-                put(localCount+if(localCount>0) 1 else 0,"云端收藏"+if(cloudUpdates>0) " · $cloudUpdates 部有更新" else "")
-            }
-        }
+        adapter.headers=sectionHeaders
+        adapter.moreSlots=sectionMoreSlots
+        adapter.homeMeta=homeMetaMap
+        if(cloudRows.isNotEmpty()) { adapter.cloudRows=cloudRows; adapter.cloudStart=localCount }
+        if(cloudFavs.isNotEmpty()) { adapter.cloudFavs=cloudFavs; adapter.cloudFavStart=localCount }
         val grid=GridLayoutManager(this,cols)
         grid.spanSizeLookup=object: GridLayoutManager.SpanSizeLookup() { override fun getSpanSize(position: Int)=if(adapter.isFooter(position) || adapter.isHeader(position)) cols else 1 }
         val recycler=RecyclerView(this).apply {
@@ -1965,6 +2079,11 @@ class MainActivity: Activity() {
                 while(first<adapter.itemCount && (adapter.isHeader(first) || adapter.isFooter(first))) first++
                 post { findViewHolderForAdapterPosition(first)?.itemView?.requestFocus() }
             } }
+            addOnScrollListener(object: RecyclerView.OnScrollListener() {
+                override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                    if(dy>0 && !recyclerView.canScrollVertically(1)) maybeLoadMore()
+                }
+            })
             // 下键统一在 MainActivity.dispatchKeyEvent 里处理：网格重排/分页时 View 层收不到按键
         }
         catalogRecycler=recycler; catalogAdapter=adapter; catalogFocusPos=RecyclerView.NO_POSITION; gridFocusOwned=false; pendingGridFocusPos=RecyclerView.NO_POSITION
@@ -2036,17 +2155,23 @@ class MainActivity: Activity() {
                 button.nextFocusRightId=buttons.getOrNull(index+1)?.id ?: button.id
             }
         }
+        favoriteSortButtons.forEach { it.nextFocusDownId=recycler.id }
         favoriteFilterButtons.forEach { it.nextFocusDownId=recycler.id }
+        if(tab==4) segmentChipsByTab.values.forEach { it.nextFocusDownId=recycler.id }
+        if(tab==3 && favoriteManage) segmentChipsByTab.values.forEach { it.nextFocusDownId=recycler.id }
         collectionBack?.nextFocusDownId=recycler.id; genreClear?.nextFocusDownId=recycler.id
         typeButtons.values.forEach { it.nextFocusDownId=searchInput?.id ?: collectionBack?.id ?: genreClear?.id ?: recycler.id }
         genreButton?.nextFocusDownId=genreClear?.id ?: recycler.id
+        freeFeedButton?.nextFocusDownId=genreClear?.id ?: recycler.id
+        homeRefreshButton?.nextFocusDownId=genreClear?.id ?: recycler.id
         aiGenreButton?.nextFocusDownId=genreClear?.id ?: recycler.id
         searchInput?.nextFocusDownId=azFirst?.id ?: recycler.id
         searchButton?.nextFocusDownId=azFirst?.id ?: recycler.id
         searchActions.forEach { it.nextFocusDownId=azFirst?.id ?: recycler.id }
         wireSearchPanel(recycler)
         wireFilterPanelToGrid(recycler)
-        if(focusType) typeButtons[library.contentType]?.requestFocus() else if(focusNav) nav[tab].requestFocus()
+        if(genreAnchor!=null) genreAnchor.requestFocus()
+        else if(focusType) typeButtons[library.contentType]?.requestFocus() else if(focusNav) nav[tab].requestFocus()
         else if(focusFilter && favoriteFilterButtons.isNotEmpty()) favoriteFilterButtons[favoriteFilterFocus.coerceIn(0,favoriteFilterButtons.size-1)].requestFocus()
         else if(focusSegment && segmentChipsByTab.containsKey(tab)) segmentChipsByTab[tab]?.requestFocus()
         else {
@@ -2062,7 +2187,8 @@ class MainActivity: Activity() {
                 val found=displayed.indexOfFirst { it.id==catalogFocus }
                 val target=if(found>=0) found else scrollPositions[catalogPageKey]?.coerceIn(0,displayed.size-1) ?: 0
                 val targetAdapter=adapter.adapterPosition(target)
-                grid.scrollToPositionWithOffset(targetAdapter,0)
+                val scrollTarget=if(targetAdapter>0 && adapter.isHeader(targetAdapter-1)) targetAdapter-1 else targetAdapter
+                grid.scrollToPositionWithOffset(scrollTarget,0)
                 recycler.post { if(catalogRecycler===recycler) recycler.findViewHolderForAdapterPosition(targetAdapter)?.itemView?.requestFocus() }
             }
         }
@@ -2085,15 +2211,15 @@ class MainActivity: Activity() {
                 val focused=recycler.focusedChild
                 var pos=if(focused!=null) recycler.getChildAdapterPosition(focused) else RecyclerView.NO_POSITION
                 if(pos==RecyclerView.NO_POSITION) pos=catalogFocusPos
-                if(pos!=RecyclerView.NO_POSITION && !adapter.isHeader(pos) && !adapter.isFooter(pos) && !adapter.isMore(pos)) {
-                    val index=adapter.displayedIndex(pos)
-                    if(index in 0 until adapter.displayed.size) {
-                        val target=adapter.gridNeighbor(index,1)
-                        // 目标不存在（已是最后一行）也吃掉按键：别让焦点掉出网格
-                        if(target>=0) moveGridFocus(adapter.adapterPosition(target))
-                        else pendingGridFocusPos=RecyclerView.NO_POSITION
-                        return true
+                if(pos!=RecyclerView.NO_POSITION && !adapter.isHeader(pos) && !adapter.isFooter(pos)) {
+                    val targetPos=adapter.gridNeighborAdapterPos(pos,1)
+                    if(targetPos>=0) moveGridFocus(targetPos)
+                    else {
+                        pendingGridFocusPos=RecyclerView.NO_POSITION
+                        // 末行继续按 ↓：若有更多页（或上次续页失败），自动触发续拉下一页热门海报
+                        if(!localCatalog() && (hasMore || adapter.footer==FOOTER_ERROR)) maybeLoadMore()
                     }
+                    return true
                 }
             }
         }
@@ -2114,35 +2240,29 @@ class MainActivity: Activity() {
                 val focused=recycler.focusedChild
                 var pos=if(focused!=null) recycler.getChildAdapterPosition(focused) else RecyclerView.NO_POSITION
                 if(pos==RecyclerView.NO_POSITION) pos=catalogFocusPos
-                if(pos!=RecyclerView.NO_POSITION && !adapter.isHeader(pos) && !adapter.isFooter(pos) && !adapter.isMore(pos)) {
-                    val index=adapter.displayedIndex(pos)
-                    if(index in 0 until adapter.displayed.size) {
-                        val target=adapter.gridNeighbor(index,-1)
-                        if(target>=0) moveGridFocus(adapter.adapterPosition(target))
-                        else {
-                            // 首行：先回本页的菜单按钮（排行榜的看榜/刷新、搜索的输入行），
-                            // 再按键才回顶栏；不再一步跳到顶部菜单栏。
-                            val up=when(tab) {
-                                2 -> (when { newRelease -> newReleaseBack ?: newReleaseWindowButton ?: rankRefresh; aiCatalog -> aiEntry ?: aiGenreButton; else -> rankSwitch ?: rankRefresh })
-                                    ?: nav.getOrNull(tab)
-                                // 高级搜索：关键词搜索行是隐藏的（searchInput 等为 GONE），此前首行 ↑ 落到
-                                // 隐藏视图上 requestFocus 静默失败＝卡片上按不上去（2026-11-23 用户反馈）。
-                                // 展开时回条件区末行，收起时回「展开筛选」按钮，两者都接得回「‹ 返回关键词搜索」→ 顶栏。
-                                1 -> (if(advancedSearch) {
-                                    if(filterExpanded) filterRows.lastOrNull()?.firstOrNull() else filterCollapse ?: filterToggle
-                                } else {
-                                    searchInput ?: searchButton ?: searchActions.firstOrNull()?.takeIf { it.isFocusable }
-                                        ?: typeButtons[library.contentType]
-                                }) ?: nav.getOrNull(tab)
-                                else -> historyRefresh ?: historySync ?: historyManage ?: favoriteCheck ?: favoriteSortFirst
-                                    ?: genreClear ?: collectionBack ?: typeButtons[library.contentType]
-                                    ?: segmentFirst ?: nav.getOrNull(tab)
-                            }
-                            if(up==null) return false
-                            up.requestFocus()
+                if(pos!=RecyclerView.NO_POSITION && !adapter.isHeader(pos) && !adapter.isFooter(pos)) {
+                    val targetPos=adapter.gridNeighborAdapterPos(pos,-1)
+                    if(targetPos>=0) moveGridFocus(targetPos)
+                    else {
+                        // 首行：先回本页的菜单按钮（排行榜的看榜/刷新、搜索的输入行、首页的类型栏），
+                        // 再按键才回顶栏；不再一步跳到顶部菜单栏。
+                        val up=when(tab) {
+                            2 -> (when { newRelease -> newReleaseBack ?: newReleaseWindowButton ?: rankRefresh; aiCatalog -> aiEntry ?: aiGenreButton; else -> rankSwitch ?: rankRefresh })
+                                ?: nav.getOrNull(tab)
+                            1 -> (if(advancedSearch) {
+                                if(filterExpanded) filterRows.lastOrNull()?.firstOrNull() else filterCollapse ?: filterToggle
+                            } else {
+                                searchInput ?: searchButton ?: searchActions.firstOrNull()?.takeIf { it.isFocusable }
+                                    ?: typeButtons[library.contentType]
+                            }) ?: nav.getOrNull(tab)
+                            3 -> favoriteSortFirst ?: favoriteFilterFirst ?: favoriteSelectAll ?: segmentChipsByTab[3] ?: favoriteCheck ?: nav.getOrNull(tab)
+                            4 -> segmentChipsByTab[4] ?: historyRefresh ?: historySync ?: historyManage ?: nav.getOrNull(tab)
+                            else -> genreClear ?: collectionBack ?: typeButtons[library.contentType] ?: nav.getOrNull(tab)
                         }
-                        return true
+                        if(up==null) return false
+                        up.requestFocus()
                     }
+                    return true
                 }
             }
         }
@@ -2238,9 +2358,9 @@ class MainActivity: Activity() {
     }
     private fun maybeLoadMore() {
         val adapter=catalogAdapter ?: return
-        if(randomDialog?.isShowing==true || loadingMore || !hasMore || localCatalog() || screen!="catalog") return
+        if(randomDialog?.isShowing==true || loadingMore || homeRefreshing || !hasMore || localCatalog() || screen!="catalog") return
         if((tab==1 && advancedSearch) || (tab==2 && newRelease)) { loadMoreDiscovery(adapter); return }
-        if(page>=waterfallMaxPages || catalog.size>=waterfallMaxPages*20) { hasMore=false; rememberCatalogFocus(); adapter.updateFooter(FOOTER_END); restoreCatalogFocus(); return }
+        if(page>=waterfallMaxPages || catalog.size>=waterfallMaxPages*24) { hasMore=false; rememberCatalogFocus(); adapter.updateFooter(FOOTER_END); restoreCatalogFocus(); return }
         val requestTab=tab; val requestPage=page+1; val requestQuery=query; val requestType=library.contentType
         val requestBoard=rankBoard; val requestGenre=if(requestTab==0) genre else null
         val requestAi=if(requestTab==2) aiCatalog else false; val requestAiGenre=if(requestAi) aiGenre else null
@@ -2262,11 +2382,10 @@ class MainActivity: Activity() {
             catalog=catalog+result.items
             val current=catalogAdapter
             if(current!=null) {
-                val visible=fresh.filter { tab!=0 || it.id !in library.hidden() }
-                val insertAt=current.displayed.size
-                current.displayed.addAll(visible)
-                if(visible.isNotEmpty()) current.notifyItemRangeInserted(insertAt,visible.size)
-                current.updateFooter(if(hasMore && page<waterfallMaxPages && catalog.size<waterfallMaxPages*20) FOOTER_NONE else FOOTER_END)
+                val shown=current.displayed.mapTo(HashSet()) { it.id }
+                val visible=fresh.filter { it.id !in shown && (tab!=0 || it.id !in library.hidden()) }
+                current.appendItems(visible)
+                current.updateFooter(if(hasMore && page<waterfallMaxPages && catalog.size<waterfallMaxPages*24) FOOTER_NONE else FOOTER_END)
                 restoreCatalogFocus()
             }
         }, { problem ->
@@ -2292,12 +2411,14 @@ class MainActivity: Activity() {
         return null
     }
 
-    private inner class CardHolder(val card: LinearLayout,val artwork: FrameLayout,val image: ImageView,val rank: TextView,val title: TextView,val badge: TextView,val updateTag: TextView): RecyclerView.ViewHolder(card) {
+    private data class MoreSlot(val title: String,val subtitle: String,val contentDesc: String,val onClick: ()->Unit)
+    private data class HomeCardMeta(val section: String,val badge: String,val resume: Boolean=false,val progress: Int?=null)
+    private inner class CardHolder(val card: LinearLayout,val artwork: FrameLayout,val image: ImageView,val rank: TextView,val title: TextView,val badge: TextView,val updateTag: TextView,val progress: ProgressBar): RecyclerView.ViewHolder(card) {
         var boundId=""
     }
     private inner class CatalogAdapter(val displayed: MutableList<Series>,val cols: Int): RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         var footer=FOOTER_NONE
-        /** 分节标题：key 为 adapter 位置；仅最近观看页的本机/云端双区使用，其余页面为空。 */
+        /** 分节标题：key 为 adapter 位置（首页多分区 + 最近观看/收藏的本机/云端双区）。 */
         var headers: Map<Int,String> = emptyMap()
         /** displayed 中云端区的起始下标；云端卡角标、徽标与点击续播都走云端进度。 */
         var cloudStart=Int.MAX_VALUE
@@ -2305,39 +2426,58 @@ class MainActivity: Activity() {
         /** 收藏页云端区：只读展示，卡片可带云端进度角标。 */
         var cloudFavs: List<CloudFavorite> = emptyList()
         var cloudFavStart=Int.MAX_VALUE
-        /** 「查看全部」卡（最近观看本机区折叠尾卡）的 adapter 位置；-1=无。该卡不对应 displayed 条目。 */
-        var morePos=-1
-        /** 折叠前的本机记录总数：更多卡副标「共 N 部」用。 */
-        var moreTotal=-1
+        /** 任意分区的「查看全部 ›」尾卡：key 为 adapter 位置，不对应 displayed 条目。 */
+        var moreSlots: Map<Int,MoreSlot> = emptyMap()
+        /** 首页上方本机区卡片的额外信息（进度条、副标、续播标记）：key 为 displayed 下标。 */
+        var homeMeta: MutableMap<Int,HomeCardMeta> = mutableMapOf()
         fun isHeader(position: Int)=headers.containsKey(position)
-        fun isMore(position: Int)=morePos>=0 && position==morePos
-        fun isFooter(position: Int)=footer!=FOOTER_NONE && position==displayed.size+headers.size+(if(morePos>=0) 1 else 0)
+        fun isMore(position: Int)=moreSlots.containsKey(position)
+        fun isFooter(position: Int)=footer!=FOOTER_NONE && position==displayed.size+headers.size+moreSlots.size
         /** adapter 位置 → displayed 下标（前面每有一个分节标题或「查看全部」卡就减一）。 */
         fun displayedIndex(position: Int): Int {
             var index=position
             for(key in headers.keys) if(key<position) index--
-            if(morePos>=0 && morePos<position) index--
+            for(key in moreSlots.keys) if(key<position) index--
             return index
         }
         /** displayed 下标 → adapter 位置。 */
         fun adapterPosition(index: Int): Int {
             var position=index
-            for(key in headers.keys.sorted()) if(key<=position) position++
-            if(morePos>=0 && morePos<=position) position++
+            val nonCards=(headers.keys+moreSlots.keys).sorted()
+            for(key in nonCards) if(key<=position) position++
             return position
         }
-        /** displayed 下标 i 前面是否紧贴一个分节标题（标题独占一行，网格行计算要跳过）。 */
-        private fun sectionStart(index: Int): Boolean {
-            if(index<=0) return false
-            return headers.containsKey(adapterPosition(index)-1)
+        /** 在列表末尾安全追加新一批剧集（正确跳过前方的分节标题与「查看全部」卡）。 */
+        fun appendItems(items: List<Series>) {
+            if(items.isEmpty()) return
+            val insertAt=displayed.size+headers.size+moreSlots.size
+            displayed.addAll(items)
+            notifyItemRangeInserted(insertAt,items.size)
         }
-        /** 同列上/下一视觉行的卡片下标：跨「本机/云端」分节标题无缝移动，没有则 -1。 */
-        fun gridNeighbor(index: Int, dir: Int): Int =
-            GridNav.neighbor(GridNav.coordinates(displayed.size,cols,::sectionStart),index,dir)
-        override fun getItemCount()=displayed.size+headers.size+(if(morePos>=0) 1 else 0)+if(footer!=FOOTER_NONE) 1 else 0
+        /** 同列上/下一视觉行的 adapter 位置：同时覆盖普通海报卡与「查看全部」卡，无缝跨分节标题。 */
+        fun gridNeighborAdapterPos(adapterPos: Int, dir: Int): Int {
+            val total=displayed.size+headers.size+moreSlots.size
+            val cells=ArrayList<Int>(displayed.size+moreSlots.size)
+            val breaks=HashSet<Int>()
+            var pendingBreak=false
+            for(p in 0 until total) {
+                if(headers.containsKey(p)) {
+                    if(cells.isNotEmpty()) pendingBreak=true
+                } else {
+                    if(pendingBreak) { breaks.add(cells.size); pendingBreak=false }
+                    cells.add(p)
+                }
+            }
+            val cellIdx=cells.indexOf(adapterPos)
+            if(cellIdx<0) return -1
+            val coords=GridNav.coordinates(cells.size,cols) { it in breaks }
+            val nextCell=GridNav.neighbor(coords,cellIdx,dir)
+            return if(nextCell in cells.indices) cells[nextCell] else -1
+        }
+        override fun getItemCount()=displayed.size+headers.size+moreSlots.size+if(footer!=FOOTER_NONE) 1 else 0
         override fun getItemViewType(position: Int)=if(isHeader(position)) TYPE_HEADER else if(isFooter(position)) TYPE_FOOTER else if(isMore(position)) TYPE_MORE else TYPE_CARD
         fun updateFooter(next: Int) {
-            val footerPos=displayed.size+headers.size+(if(morePos>=0) 1 else 0)
+            val footerPos=displayed.size+headers.size+moreSlots.size
             if(footer==next) { if(next!=FOOTER_NONE) notifyItemChanged(footerPos); return }
             val had=footer!=FOOTER_NONE; footer=next
             if(next==FOOTER_NONE) notifyItemRemoved(footerPos)
@@ -2346,33 +2486,35 @@ class MainActivity: Activity() {
         }
         override fun onCreateViewHolder(parent: ViewGroup,viewType: Int): RecyclerView.ViewHolder {
             if(viewType==TYPE_HEADER) {
-                val label=text("",16f,muted).apply { setTypeface(null,Typeface.BOLD); setPadding(dp(4),dp(10),0,dp(6)) }
-                label.layoutParams=RecyclerView.LayoutParams(-1,-2)
-                return object: RecyclerView.ViewHolder(label) {}
+                val bar=row().apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(2),dp(4),dp(2),dp(4)) }
+                bar.addView(View(this@MainActivity).apply { background=TvStyle.shape(this@MainActivity,accent,radius=2) },lp(dp(3),dp(11)).apply { rightMargin=dp(6) })
+                val label=text("",13f).apply { setTypeface(null,Typeface.BOLD) }
+                bar.addView(label,lp(0,-2).apply { weight=1f })
+                bar.layoutParams=RecyclerView.LayoutParams(-1,-2)
+                return object: RecyclerView.ViewHolder(bar) {}
             }
             if(viewType==TYPE_FOOTER) {
                 val frame=FrameLayout(this@MainActivity)
-                frame.layoutParams=RecyclerView.LayoutParams(-1,-2).apply { rightMargin=dp(14); bottomMargin=dp(10) }
+                frame.layoutParams=RecyclerView.LayoutParams(-1,-2).apply { rightMargin=dp(10); bottomMargin=dp(6) }
                 return object: RecyclerView.ViewHolder(frame) {}
             }
             if(viewType==TYPE_MORE) {
-                // 与首页货架尾卡同款：大「›」占海报位 +「查看全部」标题 + 分区名副标
-                val card=column(); card.setPadding(dp(4),dp(4),dp(4),dp(9)); focusStyle(card)
+                val card=column(); card.setPadding(dp(3),dp(3),dp(3),dp(5)); focusStyle(card)
                 val art=object: FrameLayout(this@MainActivity) {
                     override fun onMeasure(widthMeasureSpec: Int,heightMeasureSpec: Int) {
                         val w=MeasureSpec.getSize(widthMeasureSpec)
                         super.onMeasure(widthMeasureSpec,MeasureSpec.makeMeasureSpec((w/TvStyle.POSTER_ASPECT).toInt(),MeasureSpec.EXACTLY))
                     }
                 }
-                art.addView(TextView(this@MainActivity).apply { text="›"; textSize=34f; gravity=Gravity.CENTER },FrameLayout.LayoutParams(-1,-1))
-                val title=text("查看全部",14f).apply { gravity=Gravity.TOP; includeFontPadding=true; maxLines=2; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),dp(7),dp(3),0) }
+                art.addView(TextView(this@MainActivity).apply { text="›"; textSize=28f; setTextColor(accent); gravity=Gravity.CENTER },FrameLayout.LayoutParams(-1,-1))
+                val title=text("测\n测",12f).apply { gravity=Gravity.TOP; includeFontPadding=true; maxLines=2; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(2),dp(4),dp(2),0) }
                 title.measure(View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
-                val badge=text("",12f,muted).apply { minLines=1; minHeight=dp(19); ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),0,0,0) }
+                val badge=text("",10.5f,muted).apply { minLines=1; maxLines=1; minHeight=dp(15); ellipsize=TextUtils.TruncateAt.END; setPadding(dp(2),0,0,0) }
                 card.addView(art,lp(-1,-2)); card.addView(title,lp(-1,title.measuredHeight)); card.addView(badge,lp(-1,-2))
-                card.layoutParams=RecyclerView.LayoutParams(-1,-2).apply { rightMargin=dp(14); bottomMargin=dp(10) }
+                card.layoutParams=RecyclerView.LayoutParams(-1,-2).apply { rightMargin=dp(10); bottomMargin=dp(8) }
                 return object: RecyclerView.ViewHolder(card) {}
             }
-            val card=column(); card.setPadding(dp(4),dp(4),dp(4),dp(9)); focusStyle(card)
+            val card=column(); card.setPadding(dp(3),dp(3),dp(3),dp(5)); focusStyle(card)
             // 海报容器按自身实际测量宽度定高，回收复用、列宽变化都不会出现同屏高低不一
             val artwork=object: FrameLayout(this@MainActivity) {
                 override fun onMeasure(widthMeasureSpec: Int,heightMeasureSpec: Int) {
@@ -2382,41 +2524,54 @@ class MainActivity: Activity() {
             }
             val image=ImageView(this@MainActivity).apply { scaleType=ImageView.ScaleType.CENTER_CROP; importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
             artwork.addView(image,FrameLayout.LayoutParams(-1,-1))
-            val rank=TextView(this@MainActivity).apply { textSize=11f; setTypeface(null,Typeface.BOLD); setPadding(dp(8),dp(4),dp(8),dp(4)) }
+            val rank=TextView(this@MainActivity).apply { textSize=10f; setTypeface(null,Typeface.BOLD); setPadding(dp(6),dp(2),dp(6),dp(2)) }
             artwork.addView(rank,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START))
             // 云端收藏上新角标（已更新 N 集 / 第 X 季已上线 / 新收藏）：挂在海报右上角
-            val updateTag=TextView(this@MainActivity).apply { textSize=11f; setTypeface(null,Typeface.BOLD); setPadding(dp(8),dp(4),dp(8),dp(4)); visibility=View.GONE }
+            val updateTag=TextView(this@MainActivity).apply { textSize=10f; setTypeface(null,Typeface.BOLD); setPadding(dp(6),dp(2),dp(6),dp(2)); visibility=View.GONE }
             artwork.addView(updateTag,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.END))
+            // 观看进度条直接叠在海报底边，不额外占用卡片纵向高度
+            val progress=ProgressBar(this@MainActivity,null,android.R.attr.progressBarStyleHorizontal).apply {
+                max=100; progress=0; visibility=View.GONE
+                progressTintList=android.content.res.ColorStateList.valueOf(accent)
+                progressBackgroundTintList=android.content.res.ColorStateList.valueOf(Color.argb(90,255,255,255))
+            }
+            artwork.addView(progress,FrameLayout.LayoutParams(-1,dp(3),Gravity.BOTTOM))
             // 部分机型单行/两行标题实测行高不一致，minLines 保底失效；用换行探针实测两行高度并固定，热度/集数标签才能对齐
-            val title=text("测\n测",14f).apply { gravity=Gravity.TOP; includeFontPadding=true; maxLines=2; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),dp(7),dp(3),0) }
+            val title=text("测\n测",12f).apply { gravity=Gravity.TOP; includeFontPadding=true; maxLines=2; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(2),dp(4),dp(2),0) }
             title.measure(View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
             val titleHeight=title.measuredHeight
-            val badge=text("",12f).apply { maxLines=1; minLines=1; minHeight=dp(19); ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),0,0,0) }
+            val badge=text("",10.5f).apply { maxLines=1; minLines=1; minHeight=dp(15); ellipsize=TextUtils.TruncateAt.END; setPadding(dp(2),0,0,0) }
             card.addView(artwork,lp(-1,-2))
             card.addView(title,lp(-1,titleHeight))
             card.addView(badge,lp(-1,-2))
-            card.layoutParams=RecyclerView.LayoutParams(-1,-2).apply { rightMargin=dp(14); bottomMargin=dp(10) }
-            return CardHolder(card,artwork,image,rank,title,badge,updateTag)
+            card.layoutParams=RecyclerView.LayoutParams(-1,-2).apply { rightMargin=dp(10); bottomMargin=dp(8) }
+            return CardHolder(card,artwork,image,rank,title,badge,updateTag,progress)
         }
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder,position: Int) {
-            if(getItemViewType(position)==TYPE_HEADER) { (holder.itemView as TextView).text=headers[position]; return }
+            if(getItemViewType(position)==TYPE_HEADER) {
+                val bar=holder.itemView as LinearLayout
+                (bar.getChildAt(1) as TextView).text=L10n.tr(headers[position].orEmpty())
+                return
+            }
             if(getItemViewType(position)==TYPE_FOOTER) { bindFooter(holder.itemView as FrameLayout); return }
             if(getItemViewType(position)==TYPE_MORE) {
+                val slot=moreSlots[position] ?: return
                 val card=holder.itemView as LinearLayout
-                (card.getChildAt(1) as TextView).text=L10n.tr("查看全部")
-                (card.getChildAt(2) as TextView).text=L10n.tr("本机记录")+if(moreTotal>0) " · 共 $moreTotal 部" else ""
-                card.contentDescription="查看全部本机记录"
-                card.setOnClickListener {
-                    // 展开：焦点落在折叠时看不到的第一张卡上，视觉连续
-                    historyShowAll=true
-                    catalogFocus=displayed.getOrNull(2*cols-1)?.id ?: ""
-                    showCatalog()
+                (card.getChildAt(1) as TextView).text=L10n.tr(slot.title)
+                (card.getChildAt(2) as TextView).text=L10n.tr(slot.subtitle)
+                card.contentDescription=slot.contentDesc
+                card.setOnClickListener { slot.onClick() }
+                card.setOnFocusChangeListener { _,focused ->
+                    card.background=TvStyle.card(this@MainActivity,focused)
+                    if(focused) selectionPreview?.show(null,slot.subtitle)
                 }
+                card.nextFocusUpId=if(gridNeighborAdapterPos(position,-1)<0) (typeButtons[library.contentType]?.id ?: nav[tab].id) else View.NO_ID
                 return
             }
             holder as CardHolder
             val di=displayedIndex(position)
             val item=displayed[di]; holder.boundId=item.id
+            val hMeta=homeMeta[di]
             val cloudRow=if(di>=cloudStart) cloudRows.getOrNull(di-cloudStart) else null
             val cloudFav=if(di>=cloudFavStart) cloudFavs.getOrNull(di-cloudFavStart) else null
             val cloudFavProgress=if(cloudFav!=null) accountManager.cloudRows().firstOrNull { it.series.id==item.id } else null
@@ -2459,19 +2614,19 @@ class MainActivity: Activity() {
                 val styled=android.text.SpannableString(rankLabel)
                 if(rank!=null) {
                     val start=rankLabel.indexOf(' ')+1; val end=rankLabel.lastIndexOf(' ')
-                    styled.setSpan(android.text.style.RelativeSizeSpan(1.45f),start,end,0)
+                    styled.setSpan(android.text.style.RelativeSizeSpan(1.3f),start,end,0)
                     styled.setSpan(android.text.style.StyleSpan(Typeface.BOLD),start,end,0)
                 }
                 holder.rank.text=styled
                 holder.rank.setTextColor(if(rank==1) white else Color.rgb(24,26,30))
-                holder.rank.background=rounded(if(rank==1) accent else Color.argb(235,255,255,255),6)
+                holder.rank.background=rounded(if(rank==1) accent else Color.argb(235,255,255,255),5)
                 holder.rank.visibility=View.VISIBLE
                 card.contentDescription="$rankLabel，${item.title}，${rankPosition?.heat?.ifBlank { "热度暂无" } ?: "热度暂无"}"
             } else if(cloudRow!=null || cloudFav!=null) {
                 // 云端卡角标：与本机同剧并存时一眼可辨
                 holder.rank.text=L10n.tr("云端")
                 holder.rank.setTextColor(white)
-                holder.rank.background=rounded(accent,6)
+                holder.rank.background=rounded(accent,5)
                 holder.rank.visibility=View.VISIBLE
                 card.contentDescription=if(cloudRow!=null) "云端记录，${item.title}，第 ${cloudRow.episodeIndex+1} 集" else "云端收藏，${item.title}"
             } else holder.rank.visibility=View.GONE
@@ -2479,16 +2634,19 @@ class MainActivity: Activity() {
                 val urgent=cloudFavSeason!=null || cloudFavNew
                 holder.updateTag.text=cloudFavTag
                 holder.updateTag.setTextColor(if(urgent) Color.rgb(121,31,31) else Color.rgb(99,56,6))
-                holder.updateTag.background=rounded(if(urgent) Color.rgb(247,193,193) else Color.rgb(250,222,166),6)
+                holder.updateTag.background=rounded(if(urgent) Color.rgb(247,193,193) else Color.rgb(250,222,166),5)
                 holder.updateTag.visibility=View.VISIBLE
                 card.contentDescription="$cloudFavTag，${card.contentDescription}"
             } else holder.updateTag.visibility=View.GONE
             holder.title.text=item.title
             val progress=if(tab==4 || collection=="resume") library.progress(item.id) else null
+            val progressPct=hMeta?.progress ?: progress?.let { if(it.duration>0) (it.position*100/it.duration).toInt().coerceIn(0,100) else null }
+            if(progressPct!=null) { holder.progress.progress=progressPct; holder.progress.visibility=View.VISIBLE }
+            else holder.progress.visibility=View.GONE
             // 收藏管理模式：角标前缀 ✓ 表示已勾选，确认键只切换勾选不进详情
             val managePicked=tab==3 && favoriteManage && item.id in favoriteSelected
-            holder.badge.text=if(cloudRow!=null) "第 ${cloudRow.episodeIndex+1} 集 · ${formatTime(cloudRow.position)} · 云端" else if(cloudFav!=null) (cloudFavResumeLabel?.let { "$it · " } ?: "")+(if(cloudFavUpdate!=null) "更新至 ${cloudFavUpdate.total} 集" else "尚未检查更新")+if(cloudFavSuffix.isEmpty()) "" else " · $cloudFavSuffix" else if(tab==3) (if(favoriteManage && managePicked) "✓ " else "")+library.favoriteLabel(item.id) else if(ranked) rankPosition?.heat?.ifBlank { "热度暂无" } ?: "热度暂无" else if(progress!=null) if(library.watched(item.id)) "整剧已看完" else "第 ${progress.episodeIndex+1} 集 · ${formatTime(progress.position)}" else item.badge
-            holder.badge.setTextColor(if(managePicked) gold else if(ranked || tab==3) accent else muted)
+            holder.badge.text=if(hMeta!=null) hMeta.badge else if(cloudRow!=null) "第 ${cloudRow.episodeIndex+1} 集 · ${formatTime(cloudRow.position)} · 云端" else if(cloudFav!=null) (cloudFavResumeLabel?.let { "$it · " } ?: "")+(if(cloudFavUpdate!=null) "更新至 ${cloudFavUpdate.total} 集" else "尚未检查更新")+if(cloudFavSuffix.isEmpty()) "" else " · $cloudFavSuffix" else if(tab==3) (if(favoriteManage && managePicked) "✓ " else "")+library.favoriteLabel(item.id) else if(ranked) rankPosition?.heat?.ifBlank { "热度暂无" } ?: "热度暂无" else if(progress!=null) if(library.watched(item.id)) "整剧已看完" else "第 ${progress.episodeIndex+1} 集 · ${formatTime(progress.position)}" else item.badge
+            holder.badge.setTextColor(if(managePicked) gold else if(ranked || tab==3 || hMeta?.section=="updates") accent else muted)
             // 只登记本机收藏卡的角标：同剧在云端区再出现一次时不能登记（favoriteBadges 按 id 存、
             // 后绑定的会覆盖前一个，刷新本机 label 会把文字写进云端卡的角标）
             if(tab==3 && !favoriteManage && cloudFav==null) favoriteBadges[item.id]=holder.badge
@@ -2503,14 +2661,21 @@ class MainActivity: Activity() {
                     catalogAdapter?.notifyItemChanged(position)
                     // 云端记录优先续播；没有就用本机播放记录（云端收藏不等于没看过）
                     openDetail(item,cloudFavCanResume,cloud=cloudFavProgress)
-                } else openDetail(item,tab==4 || collection=="resume" || collection=="updates")
+                } else openDetail(item,hMeta?.resume==true || tab==4 || collection=="resume" || collection=="updates")
             }
             card.setOnLongClickListener { catalogFocus=item.id; quickActions(item,card); true }
             card.setOnKeyListener { _,key,event -> if(key==KeyEvent.KEYCODE_MENU) { if(event.action==KeyEvent.ACTION_UP) { catalogFocus=item.id; quickActions(item,card) }; true } else false }
-            card.setOnFocusChangeListener { _,focused -> card.background=TvStyle.card(this@MainActivity,focused); if(focused) { catalogFocus=item.id; loadCover(holder.image,item.cover); selectionPreview?.show(item,selectionStatus(item)) } }
+            card.setOnFocusChangeListener { _,focused ->
+                card.background=TvStyle.card(this@MainActivity,focused)
+                if(focused) {
+                    catalogFocus=item.id; loadCover(holder.image,item.cover)
+                    selectionPreview?.show(item,selectionStatus(item))
+                    if(di>=displayed.size-cols*2) catalogRecycler?.post { maybeLoadMore() }
+                }
+            }
             // 高级搜索下 searchInput 未挂载但非空，会让 Elvis 链提前命中导致 ↑ 回不到筛选面板，故面板分支必须放最前
-            card.nextFocusUpId=if(di<cols) (if(tab==1 && advancedSearch) filterRows.lastOrNull()?.firstOrNull()?.id else null) ?: suggestFirst?.id ?: historyFirst?.id ?: azLastRow.firstOrNull()?.id ?: searchInput?.id ?: collectionBack?.id ?: genreClear?.id ?: typeButtons[library.contentType]?.id ?: rankSwitch?.id ?: rankRefresh?.id ?: favoriteSelectAll?.id ?: favoriteSortFirst?.id ?: favoriteFilterFirst?.id ?: favoriteCloudRefresh?.id ?: favoriteCheck?.id ?: historySync?.id ?: historyManage?.id ?: nav[tab].id else View.NO_ID
-            if(di>=displayed.size-12) catalogRecycler?.post { maybeLoadMore() }
+            card.nextFocusUpId=if(gridNeighborAdapterPos(position,-1)<0) (if(tab==1 && advancedSearch) filterRows.lastOrNull()?.firstOrNull()?.id else null) ?: suggestFirst?.id ?: historyFirst?.id ?: azLastRow.firstOrNull()?.id ?: searchInput?.id ?: collectionBack?.id ?: genreClear?.id ?: typeButtons[library.contentType]?.id ?: rankSwitch?.id ?: rankRefresh?.id ?: favoriteSortFirst?.id ?: favoriteFilterFirst?.id ?: favoriteSelectAll?.id ?: segmentChipsByTab[tab]?.id ?: favoriteCheck?.id ?: historyRefresh?.id ?: historySync?.id ?: historyManage?.id ?: nav[tab].id else View.NO_ID
+            if(di>=displayed.size-cols*2) catalogRecycler?.post { maybeLoadMore() }
         }
         override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
             (holder as? CardHolder)?.let { h -> if(h.boundId.isNotEmpty() && favoriteBadges[h.boundId]===h.badge) favoriteBadges.remove(h.boundId) }
@@ -2522,12 +2687,12 @@ class MainActivity: Activity() {
                 return
             }
             val label=when(footer) {
-                FOOTER_LOADING -> "正在加载…"
-                FOOTER_ERROR -> "加载失败，继续浏览会自动重试"
-                else -> if(tab==2) "已展示全部 ${displayed.size} 部" else "已加载全部，试试搜索"
+                FOOTER_LOADING -> "正在加载更多热门…"
+                FOOTER_ERROR -> "加载失败，继续下滑自动重试"
+                else -> if(tab==2) "已展示全部 ${displayed.size} 部" else "已加载全部，试试搜索或顶部「刷新」"
             }
-            val hint=text(label,14f,muted).apply {
-                gravity=Gravity.CENTER; setPadding(0,dp(8),0,dp(8))
+            val hint=text(label,12f,muted).apply {
+                gravity=Gravity.CENTER; setPadding(0,dp(4),0,dp(6))
             }
             frame.addView(hint,FrameLayout.LayoutParams(-1,-2))
         }
@@ -2907,18 +3072,24 @@ class MainActivity: Activity() {
         if(screen!="catalog") return
         val home=homeScreen
         if(home!=null) { home.updateShelves(homeShelves(),requestFocus=true); home.refreshSelection(); return }
+        if(tab==0 && collection==null && genre==null) {
+            showCatalog(keepViewport=true)
+            return
+        }
         val adapter=catalogAdapter
         if(removed && (localCatalog() || tab==0) && adapter!=null) {
             val index=adapter.displayed.indexOfFirst { it.id==changedId }
             if(localCatalog()) catalog=localItems()
             if(index>=0) {
+                val adapterPos=adapter.adapterPosition(index)
                 adapter.displayed.removeAt(index)
-                adapter.notifyItemRemoved(index)
+                adapter.notifyItemRemoved(adapterPos)
                 if(adapter.displayed.isEmpty()) { catalogFocus=""; showCatalog(); return }
                 val next=minOf(index,adapter.displayed.size-1)
                 catalogFocus=adapter.displayed[next].id
                 val recycler=catalogRecycler
-                recycler?.post { if(catalogRecycler===recycler) recycler.findViewHolderForAdapterPosition(next)?.itemView?.requestFocus() }
+                val nextPos=adapter.adapterPosition(next)
+                recycler?.post { if(catalogRecycler===recycler) recycler.findViewHolderForAdapterPosition(nextPos)?.itemView?.requestFocus() }
             }
         } else {
             catalog.firstOrNull { it.id==changedId }?.let { selectionPreview?.show(it,selectionStatus(it)) }
@@ -2972,14 +3143,9 @@ class MainActivity: Activity() {
         if(!favoriteManage) favoriteStatus?.text=favoriteMonitor.status
         favoriteCheck?.text=if(favoriteMonitor.running) "正在检查…" else "检查更新"
         homeUpdates?.text="收藏更新 ${library.updatedFavorites()} 部"
-        val home=homeScreen
-        if(screen=="catalog" && tab==0 && page==1 && collection==null && home!=null && library.updatedFavorites()!=homeUpdateCount) {
-            // A stable resume key can be restored without moving the user's selection.
-            if(!tvTools.showing && !updater.showing && currentFocus?.tag?.toString()?.startsWith("resume:")==true) {
-                homeUpdateCount=library.updatedFavorites(); home.updateShelves(homeShelves())
-            } else {
-                home.refresh.text="收藏更新 ${library.updatedFavorites()} 部 · 按确认查看"
-                home.refresh.setOnClickListener { showCatalog() }
+        if(screen=="catalog" && tab==0 && page==1 && collection==null && genre==null && library.updatedFavorites()!=homeUpdateCount) {
+            if(!tvTools.showing && !updater.showing && (!gridFocusOwned || catalogFocusPos<gridColumns*2)) {
+                homeUpdateCount=library.updatedFavorites(); showCatalog(keepViewport=true)
             }
         }
     }
@@ -4331,9 +4497,9 @@ class MainActivity: Activity() {
             catalog=catalog+fresh
             val current=catalogAdapter
             if(current!=null) {
-                val insertAt=current.displayed.size
-                current.displayed.addAll(fresh)
-                if(fresh.isNotEmpty()) current.notifyItemRangeInserted(insertAt,fresh.size)
+                val shown=current.displayed.mapTo(HashSet()) { it.id }
+                val visible=fresh.filter { it.id !in shown }
+                current.appendItems(visible)
                 current.updateFooter(if(hasMore && page<waterfallMaxPages) FOOTER_NONE else FOOTER_END)
                 restoreCatalogFocus()
             }
@@ -4467,38 +4633,74 @@ class MainActivity: Activity() {
         if(items.isNotEmpty()) body.addView(cards,lp(-2,-2).apply { gravity=Gravity.CENTER_HORIZONTAL })
         else body.addView(ImageView(this).apply { setImageResource(R.drawable.exit_placeholder); importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO },
             lp(dp(200),dp(200)).apply { gravity=Gravity.CENTER_HORIZONTAL; bottomMargin=dp(8) })
-        val dlg=AlertDialog.Builder(this).setView(TvDialog.card(this,body)).create()
-        TvDialog.styleWindow(this,dlg)
         val buttons=row().apply { gravity=Gravity.CENTER_HORIZONTAL; setPadding(0,dp(14),0,0) }
+        lateinit var dlg: android.app.Dialog
         val exitButton=TvDialog.capsuleButton(this,"退出不看了") { killOnDestroy=true; library.flush(); dlg.dismiss(); finish() }
         val stayButton=TvDialog.capsuleButton(this,"再看一会儿") { dlg.dismiss() }
         buttons.addView(exitButton,lp(-2,-2).apply { rightMargin=dp(12) })
         buttons.addView(stayButton,lp(-2,-2))
         body.addView(buttons,lp(-2,-2).apply { gravity=Gravity.CENTER_HORIZONTAL; topMargin=dp(14); bottomMargin=dp(6) })
+        val cardView=TvDialog.card(this,body)
+        // 坚果 ROM 的 AlertDialog customPanel 会先按半屏量一次，把内容列压扁、按钮行变 0。
+        // 用普通 Dialog + 固定高度容器，绕开 customPanel 的测量。
+        dlg=android.app.Dialog(this,android.R.style.Theme_Translucent_NoTitleBar)
+        dlg.setContentView(cardView)
+        val maxH=(resources.displayMetrics.heightPixels*0.85f).toInt()
+        cardView.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(dp(460), android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED))
+        val h=minOf(cardView.measuredHeight,maxH)
+        cardView.layoutParams=android.widget.FrameLayout.LayoutParams(dp(460),h)
+        dlg.window?.let { w->
+            w.setLayout(dp(460),h)
+            w.setGravity(Gravity.CENTER)
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            w.setDimAmount(0.6f)
+        }
+        TvDialog.register(dlg)
         exitDialog=dlg
         dlg.show()
         stayButton.requestFocus()
         dlg.setOnDismissListener { exitDialog=null }
     }
+    private fun genrePickerAnchor(): View? = when {
+        screen!="catalog" -> null
+        tab==0 -> genreButton
+        tab==2 && aiCatalog -> aiGenreButton
+        else -> null
+    }
+
     private fun showGenrePicker() {
-        val aiMode=tab==2 && aiCatalog
-        val anchor=if(aiMode) aiGenreButton ?: return else genreButton ?: return
+        if(!foreground || isFinishing || genrePicker?.isShowing==true) return
+        val anchor=genrePickerAnchor()?.takeIf { it.isAttachedToWindow } ?: return
+        val aiMode=tab==2
         val type=if(aiMode) ContentType.AI else library.contentType
         val current=if(aiMode) aiGenre else genre
+        val picker=GenrePickerDialog(this,type,current) { next ->
+            if(foreground && genrePickerAnchor()===anchor && next!=current) {
+                if(aiMode) aiGenre=next else genre=next
+                page=1; catalogFocus=""; tabState.remove(tab); tabFocus.remove(tab)
+                showCatalog(true,focusGenrePicker=true)
+            }
+        }
+        genrePicker=picker
+        picker.setOnDismissListener {
+            if(genrePicker===picker) {
+                genrePicker=null
+                if(foreground && genrePickerAnchor()===anchor && anchor.isAttachedToWindow) anchor.requestFocus()
+            }
+        }
+        picker.show()
+
+        // 关闭后立即重开同一类型时，复用还在进行的加载，只把结果交给当前窗口。
+        if(!loadingGenreTypes.add(type)) return
         io.execute {
             val result=runCatching { repository.genres(type) }
             main.post {
-                if(isDestroyed || !foreground || screen!="catalog") return@post
-                if(aiMode) { if(tab!=2 || !aiCatalog) return@post } else if(tab!=0) return@post
-                result.onSuccess { genres ->
-                    tvTools.choose(L10n.trFmt("选择{0}题材", L10n.tr(type.label)),listOf("全部题材")+genres.map { it.name },anchor,{ index ->
-                        val next=if(index==0) null else genres[index-1]
-                        if(next!=current) {
-                            if(aiMode) aiGenre=next else genre=next
-                            page=1; catalogFocus=""; tabState.remove(tab); tabFocus.remove(tab); showCatalog(true)
-                        }
-                    },anchorToButton=true)
-                }.onFailure { tvTools.info("题材暂不可用","题材列表加载失败，请稍后重试。",anchor) }
+                loadingGenreTypes.remove(type)
+                if(!foreground || isFinishing || isDestroyed) return@post
+                val showing=genrePicker?.takeIf { it.isShowing && it.contentType==type } ?: return@post
+                result.onSuccess(showing::showGenres).onFailure { showing.showLoadError() }
             }
         }
     }
@@ -4556,11 +4758,11 @@ class MainActivity: Activity() {
         invalidatePage(); releaseCatalogViews(); screen="detail"; val data=detail ?: return showCatalog()
         val body=base("剧集详情")
         val scroll=ScrollView(this).apply { isVerticalScrollBarEnabled=false }; val content=column(); scroll.addView(content); body.addView(scroll,lp(-1,0).apply { weight=1f })
-        val hero=row(); hero.gravity=Gravity.TOP; hero.setPadding(0,dp(12),0,dp(12))
-        val image=ImageView(this).apply { scaleType=ImageView.ScaleType.CENTER_CROP }; hero.addView(image,lp(dp(140),dp(198)).apply { rightMargin=dp(24) }); loadCover(image,data.series.cover)
+        val hero=row(); hero.gravity=Gravity.TOP; hero.setPadding(0,dp(4),0,dp(6))
+        val image=ImageView(this).apply { scaleType=ImageView.ScaleType.CENTER_CROP }; hero.addView(image,lp(dp(120),dp(166)).apply { rightMargin=dp(18) }); loadCover(image,data.series.cover)
         val info=column(); hero.addView(info,lp(0,-2).apply { weight=1f })
-        info.addView(text(data.series.title,26f).apply { setTypeface(null,Typeface.BOLD); maxLines=2; ellipsize=TextUtils.TruncateAt.END })
-        info.addView(text("${data.episodes.size} 集  ·  ${data.series.tags}"+library.progress(data.series.id)?.let { "  ·  看到第 ${it.episodeIndex+1} 集" }.orEmpty(),13f,muted).apply { maxLines=1; setPadding(0,dp(8),0,dp(8)) })
+        info.addView(text(data.series.title,21f).apply { setTypeface(null,Typeface.BOLD); maxLines=2; ellipsize=TextUtils.TruncateAt.END })
+        info.addView(text("${data.episodes.size} 集  ·  ${data.series.tags}"+library.progress(data.series.id)?.let { "  ·  看到第 ${it.episodeIndex+1} 集" }.orEmpty(),12f,muted).apply { maxLines=1; setPadding(0,dp(4),0,dp(4)) })
         // 评分与收藏数来自详情页同一份数据，卡片列表没有这些字段；缺失时整行不显示
         if(!data.social.isEmpty) {
             val metrics=mutableListOf<String>()
@@ -4659,26 +4861,27 @@ class MainActivity: Activity() {
         fun recommendationRow(title: String,items: List<Series>) {
             if(items.isEmpty()) return
             val section=column()
-            val heading=row(); heading.setPadding(0,dp(20),0,dp(9))
-            heading.addView(View(this).apply { background=TvStyle.shape(this@MainActivity,TvStyle.accent,radius=2) },lp(dp(3),dp(14)).apply { rightMargin=dp(8) })
-            heading.addView(text(title,16f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
+            val heading=row(); heading.setPadding(0,dp(10),0,dp(5))
+            heading.addView(View(this).apply { background=TvStyle.shape(this@MainActivity,TvStyle.accent,radius=2) },lp(dp(3),dp(12)).apply { rightMargin=dp(6) })
+            heading.addView(text(title,14f).apply { setTypeface(null,Typeface.BOLD) },lp(0,-2).apply { weight=1f })
             heading.addView(text("左右查看更多",10f,muted))
             section.addView(heading)
             val horizontal=HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled=false; clipToPadding=false }
             val line=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.TOP }
-            val width=((resources.displayMetrics.widthPixels*.9f-dp(70))/6).toInt().coerceAtLeast(dp(100))
-            val posterHeight=((width-dp(8))/TvStyle.POSTER_ASPECT).toInt()
+            val recCols=gridColumns
+            val width=((resources.displayMetrics.widthPixels-dp(40)-dp(10)*(recCols-1))/recCols).coerceAtLeast(dp(92))
+            val posterHeight=((width-dp(6))/TvStyle.POSTER_ASPECT).toInt()
             val cards=mutableListOf<View>()
-            items.take(12).forEach { series ->
-                val card=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; id=View.generateViewId(); isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(4),dp(4),dp(4),dp(8)); background=TvStyle.card(this@MainActivity,false); contentDescription="$title，${series.title}" }
+            items.take(16).forEach { series ->
+                val card=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; id=View.generateViewId(); isFocusable=true; isFocusableInTouchMode=true; setPadding(dp(3),dp(3),dp(3),dp(5)); background=TvStyle.card(this@MainActivity,false); contentDescription="$title，${series.title}" }
                 val image=ImageView(this).apply { scaleType=ImageView.ScaleType.CENTER_CROP; importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
                 card.addView(image,lp(-1,posterHeight))
-                card.addView(text(series.title,14f).apply { minLines=2; maxLines=2; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),dp(5),dp(3),0) })
-                card.addView(text(series.badge.ifBlank { series.tags },12f,muted).apply { minLines=1; maxLines=1; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),dp(2),0,0) })
+                card.addView(text(series.title,12f).apply { minLines=2; maxLines=2; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(2),dp(4),dp(2),0) })
+                card.addView(text(series.badge.ifBlank { series.tags },10.5f,muted).apply { minLines=1; maxLines=1; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(2),dp(1),0,0) })
                 card.setOnFocusChangeListener { _,focused -> card.background=TvStyle.card(this@MainActivity,focused); if(focused) loadCover(image,series.cover) }
                 card.setOnClickListener { openDetail(series) }
-                if(cards.size<6) loadCover(image,series.cover)
-                line.addView(card,lp(width,-2).apply { rightMargin=dp(14) })
+                if(cards.size<recCols) loadCover(image,series.cover)
+                line.addView(card,lp(width,-2).apply { rightMargin=dp(10) })
                 cards+=card
             }
             horizontal.addView(line); section.addView(horizontal)
@@ -8046,8 +8249,8 @@ class MainActivity: Activity() {
     private fun remoteEntryButton(): TextView {
         val view=button("手机遥控",false) { }
         view.setOnClickListener { openRemote(view) }
-        view.textSize=13f; view.minHeight=dp(if(navTight) 36 else 38)
-        val pad=dp(if(navTight) 10 else 12); view.setPadding(pad,dp(7),pad,dp(7))
+        view.textSize=12.5f; view.minHeight=dp(30)
+        val pad=dp(if(navTight) 8 else 10); view.setPadding(pad,dp(4),pad,dp(4))
         remoteEntryView=view
         syncRemoteEntry()
         return view
@@ -9439,6 +9642,7 @@ class MainActivity: Activity() {
     override fun onPause() {
         updater.pause()
         foreground=false; main.removeCallbacks(tick); cancelRecovery(); cancelPrefetch(); mediaSession.deactivate()
+        genrePicker?.dismiss()
         main.removeCallbacks(screensaverCheck); dismissScreensaver()
         sleepTimer.cancel(); favoriteMonitor.stop(); detailAutoplay=false; requestedAutoplay=false; pausedForLifecycle=true
         player?.pause(); third?.pause(); saveProgress(); library.flush()

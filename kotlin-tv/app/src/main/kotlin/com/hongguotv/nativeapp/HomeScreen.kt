@@ -12,22 +12,23 @@ import com.hongguotv.core.FocusGrid
 import com.hongguotv.core.L10n
 import com.hongguotv.core.Series
 
-/** Fixed text slots keep D-pad movement from resizing the content below the preview. */
+/** Compact single-line focus preview bar: keeps D-pad movement from resizing the grid below while saving vertical space. */
 class SeriesPreview(context: Context): LinearLayout(context) {
     private fun label(size: Float,color: Int)=TextView(context).apply { textSize=size; setTextColor(color); includeFontPadding=false }
-    private val title=label(27f,TvStyle.text).apply { minLines=1; maxLines=1; ellipsize=TextUtils.TruncateAt.END; typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL) }
-    private val meta=label(12f,TvStyle.muted).apply { minLines=1; maxLines=1; ellipsize=TextUtils.TruncateAt.END }
+    private val title=label(14f,TvStyle.text).apply { minLines=1; maxLines=1; ellipsize=TextUtils.TruncateAt.END; typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL) }
+    private val meta=label(11.5f,TvStyle.muted).apply { minLines=1; maxLines=1; ellipsize=TextUtils.TruncateAt.END }
     init {
-        orientation=VERTICAL
+        orientation=HORIZONTAL
+        gravity=Gravity.CENTER_VERTICAL
         val dp=resources.displayMetrics.density
-        setPadding(0,(7*dp).toInt(),0,(12*dp).toInt())
-        addView(title)
-        addView(meta,LayoutParams(-1,-2).apply { topMargin=(12*dp).toInt() })
+        setPadding((2*dp).toInt(),(1*dp).toInt(),(2*dp).toInt(),(4*dp).toInt())
+        addView(title,LayoutParams(-2,-2).apply { rightMargin=(10*dp).toInt() })
+        addView(meta,LayoutParams(0,-2,1f))
         show(null,"")
     }
     fun show(series: Series?,status: String) {
         val nextTitle=series?.title ?: "下一段好故事，从这里开始"
-        val nextMeta=if(series==null) "浏览片库，选择你想看的剧" else listOf(status,series.badge,series.tags).flatMap { it.split('·') }.map(String::trim).filter { it.isNotBlank() && !it.all(Char::isDigit) }.distinct().joinToString("  /  ")
+        val nextMeta=if(series==null) "浏览片库，选择你想看的剧" else listOf(status,series.badge,series.tags).flatMap { it.split('·') }.map(String::trim).filter { it.isNotBlank() && !it.all(Char::isDigit) }.distinct().joinToString("  ·  ")
         if(title.text.toString()!=nextTitle) title.text=nextTitle
         if(meta.text.toString()!=nextMeta) meta.text=nextMeta
     }
