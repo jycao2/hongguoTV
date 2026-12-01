@@ -571,14 +571,28 @@ class AccountManager(private val context: Context, private val library: Library)
                     gravity = android.view.Gravity.END
                     setPadding(0, dp(14), 0, 0)
                 }
-                val dialog = android.app.AlertDialog.Builder(activity)
-                    .setView(TvDialog.card(activity, panel))
-                    .create()
+                val cardView = TvDialog.card(activity, panel)
+                val dialog = android.app.Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar)
                 val cancel = TvDialog.capsuleButton(activity, "取消") { dialog.dismiss() }
                 buttons.addView(cancel)
                 panel.addView(buttons)
-                TvDialog.styleWindow(activity, dialog, widthDp = 400) { cancel.requestFocus() }
+                dialog.setContentView(cardView)
+                val w = dp(400)
+                cardView.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED))
+                val maxH = (activity.resources.displayMetrics.heightPixels * 0.85f).toInt()
+                val h = minOf(cardView.measuredHeight, maxH)
+                cardView.layoutParams = android.widget.FrameLayout.LayoutParams(w, h)
+                dialog.window?.let { win ->
+                    win.setLayout(w, h)
+                    win.setGravity(android.view.Gravity.CENTER)
+                    win.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    win.setDimAmount(0.6f)
+                }
+                TvDialog.register(dialog)
                 dialog.show()
+                cancel.requestFocus()
                 val token = generation
                 val deadline = android.os.SystemClock.elapsedRealtime() + qr.expiresIn.coerceIn(1, 300) * 1000L
                 var cancelled = false

@@ -741,8 +741,8 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
 
     private inner class GridAdapter(private val cols: Int, private val source: () -> List<ThirdVideo>,
                                     private val onOpen: ((ThirdVideo) -> Unit)? = null) : RecyclerView.Adapter<GridAdapter.Holder>() {
-        private val contentPx = (activity.resources.displayMetrics.widthPixels * 0.88f).toInt()
-        private val cellPx = (contentPx - dp(12) * (cols - 1)) / cols
+        private val contentPx = (activity.resources.displayMetrics.widthPixels - dp(40)).coerceAtLeast(dp(300))
+        private val cellPx = (contentPx - dp(10) * (cols - 1)) / cols
         private val posterPx = (cellPx / TvStyle.POSTER_ASPECT).toInt()
         private val items: List<ThirdVideo> get() = source()
 
@@ -3436,7 +3436,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
     }
 
     private fun browseCols(): Int = when {
-        widthDp() >= 1100 -> 7; widthDp() >= 900 -> 6; widthDp() >= 700 -> 5; else -> 4
+        widthDp() >= 1100 -> 8; widthDp() >= 900 -> 7; widthDp() >= 700 -> 6; else -> 5
     }
     private fun episodeCols(): Int = when {
         widthDp() >= 1100 -> 7; widthDp() >= 900 -> 6; widthDp() >= 700 -> 5; else -> 4
