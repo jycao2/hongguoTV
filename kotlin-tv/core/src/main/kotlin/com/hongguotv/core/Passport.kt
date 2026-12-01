@@ -259,6 +259,18 @@ class PassportClient(private val http: okhttp3.OkHttpClient, private val session
     companion object {
         const val API_BASE = "https://api5-normal-lq.fqnovel.com"
         const val DEVICE_BASE = "https://log.snssdk.com"
+
+        /** 会话 JSON（探针落盘 / App 持久化共用）；静态版供不持有客户端时序列化设备身份。 */
+        fun encodeJson(session: PassportSession): String = org.json.JSONObject()
+            .put("device_id", session.deviceId)
+            .put("install_id", session.installId)
+            .put("cdid", session.cdid)
+            .put("openudid", session.openudid)
+            .put("clientudid", session.clientUdid)
+            .put("token", session.token)
+            .put("mobile_ticket", session.mobileTicket)
+            .put("cookies", org.json.JSONObject(session.cookies as Map<*, *>))
+            .toString()
         /** 内容接口域（参考实现 defaultHongguoAPI，取 b 域）。 */
         const val CONTENT_HOST = "https://api5-normal-sinfonlineb.fqnovel.com"
         const val VERSION = "7.3.5.32"
@@ -275,6 +287,26 @@ class PassportClient(private val http: okhttp3.OkHttpClient, private val session
             "com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)"
         private val KDF_SALT = hex("4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58")
         private val TT_MAGIC = byteArrayOf(0x74, 0x63, 0x05, 0x10, 0x00, 0x00)
+
+        /**
+         * 登录平面设备 query（aston314 `passportQuery`）。境外短信登录与设备注册共用这一套 20 项字段，         * 两边分开维护必然漂移。[device] 已注册时补 device_id / iid / cdid / openudid。
+         */
+        internal fun deviceQuery(device: PassportSession?): LinkedHashMap<String, String> {
+            val base = linkedMapOf(
+                "ac" to "wifi", "aid" to "8662", "app_name" to "novelread", "channel" to "update_64",
+                "device_brand" to "Redmi", "device_platform" to "android", "device_type" to "25053RT47C",
+                "dpi" to "520", "language" to "zh", "manifest_version_code" to VERSION_CODE, "os" to "android",
+                "os_api" to "36", "os_version" to "16", "resolution" to "1280*2772", "ssmix" to "a",
+                "update_version_code" to VERSION_CODE, "version_code" to VERSION_CODE, "version_name" to VERSION,
+            )
+            if (device != null && device.registered) {
+                base["device_id"] = device.deviceId
+                base["iid"] = device.installId
+                base["cdid"] = device.cdid
+                base["openudid"] = device.openudid
+            }
+            return base
+        }
 
         /** 手机号混淆（aston314 `passportXOR`+`passportWirePhone`）：逐字节异或 5 后 hex。 */
         fun xorWire(value: String): String {
@@ -318,22 +350,8 @@ class PassportClient(private val http: okhttp3.OkHttpClient, private val session
         return "${hexs.substring(0, 8)}-${hexs.substring(8, 12)}-${hexs.substring(12, 16)}-${hexs.substring(16, 20)}-${hexs.substring(20)}"
     }
 
-    private fun queryBase(includeDevice: Boolean): Map<String, String> {
-        val base = linkedMapOf(
-            "ac" to "wifi", "aid" to "8662", "app_name" to "novelread", "channel" to "update_64",
-            "device_brand" to "Redmi", "device_platform" to "android", "device_type" to "25053RT47C",
-            "dpi" to "520", "language" to "zh", "manifest_version_code" to VERSION_CODE, "os" to "android",
-            "os_api" to "36", "os_version" to "16", "resolution" to "1280*2772", "ssmix" to "a",
-            "update_version_code" to VERSION_CODE, "version_code" to VERSION_CODE, "version_name" to VERSION,
-        )
-        if (includeDevice && session.registered) {
-            base["device_id"] = session.deviceId
-            base["iid"] = session.installId
-            base["cdid"] = session.cdid
-            base["openudid"] = session.openudid
-        }
-        return base
-    }
+    private fun queryBase(includeDevice: Boolean): Map<String, String> =
+        deviceQuery(if (includeDevice) session else null)
 
     /**
      * 注册登录平面设备（aston314 `registerDeviceProfile`）。已注册则直接返回。
@@ -654,16 +672,7 @@ class PassportClient(private val http: okhttp3.OkHttpClient, private val session
     }
 
     /** 会话 JSON（探针落盘 / App 持久化共用）。 */
-    fun toJson(session: PassportSession = snapshot()): String = org.json.JSONObject()
-        .put("device_id", session.deviceId)
-        .put("install_id", session.installId)
-        .put("cdid", session.cdid)
-        .put("openudid", session.openudid)
-        .put("clientudid", session.clientUdid)
-        .put("token", session.token)
-        .put("mobile_ticket", session.mobileTicket)
-        .put("cookies", org.json.JSONObject(session.cookies as Map<*, *>))
-        .toString()
+    fun toJson(session: PassportSession = snapshot()): String = encodeJson(session)
 
     private fun post(path: String, form: Map<String, String>): org.json.JSONObject {
         val stamp = System.currentTimeMillis()

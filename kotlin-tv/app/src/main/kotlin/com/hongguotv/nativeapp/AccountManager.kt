@@ -25,7 +25,22 @@ import javax.crypto.spec.SecretKeySpec
 /** Credentials stay in an Android Keystore encrypted partition, outside library exports. */
 private class AccountStore(context: Context) {
     private val prefs = context.getSharedPreferences("cloud_account_secure", Context.MODE_PRIVATE)
+    /**
+     * 登录平面设备身份（境外号发码用，2026-12-01）。独立文件：退出登录不清，
+     * 否则每次登录都要重新注册设备，反而更容易被平台判异常。不进备份（设备绑定信息）。
+     */
+    private val devicePrefs = context.getSharedPreferences("passport_device", Context.MODE_PRIVATE)
     private val alias = "hongguotv.cloud.account.v1"
+
+    /** 已注册的境外登录设备；没有或解析失败返回 null，由 PhoneLogin 现场注册。 */
+    fun readPassportDevice(): PassportSession? =
+        devicePrefs.getString("session", null)
+            ?.let { runCatching { PassportClient.fromJson(it) }.getOrNull() }
+            ?.takeIf { it.registered }
+
+    fun savePassportDevice(session: PassportSession) {
+        devicePrefs.edit().putString("session", PassportClient.encodeJson(session)).apply()
+    }
 
     private fun key(): SecretKey {
         // Android 5.x 的 Keystore 不提供 AES 密钥，退回应用私有的随机密钥，加解密格式与新版一致
@@ -653,7 +668,8 @@ class AccountManager(private val context: Context, private val library: Library)
      */
     private fun phoneLogin(activity: android.app.Activity) {
         phoneNumberField(activity) { raw ->
-            val login = PhoneLogin(http)
+            // 境外号会用到登录平面设备身份（大陆号不用），注册一次后长期复用。
+            val login = PhoneLogin(http, store.readPassportDevice()) { store.savePassportDevice(it) }
             task(
                 { login.send(raw) },
                 { sent -> phoneCode(activity, login, sent.maskedMobile) },

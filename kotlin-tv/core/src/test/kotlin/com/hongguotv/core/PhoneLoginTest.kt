@@ -47,4 +47,33 @@ class PhoneLoginTest {
             assertEquals("请先获取验证码", expected.message)
         }
     }
+
+    /** 境外分支的设备 query 必须与参照实现同构：20 项字段 + 4 项设备身份。 */
+    @Test
+    fun intlDeviceQueryCarriesDeviceIdentity() {
+        val device =
+            PassportSession(
+                deviceId = "1905892595378490",
+                installId = "1905892595382586",
+                cdid = "cdid-1",
+                openudid = "open-1",
+            )
+        val query = PassportClient.deviceQuery(device)
+        assertEquals("1905892595378490", query["device_id"])
+        assertEquals("1905892595382586", query["iid"])
+        assertEquals("cdid-1", query["cdid"])
+        assertEquals("open-1", query["openudid"])
+        // 境外路径用 aston314 的 7.3.5.32 口径，不再是播放平面的 7.3.9.32
+        assertEquals("7.3.5.32", query["version_name"])
+        assertEquals("73532", query["version_code"])
+        assertEquals(22, query.size)
+    }
+
+    @Test
+    fun intlDeviceQueryWithoutDeviceKeepsBaseOnly() {
+        val query = PassportClient.deviceQuery(null)
+        assertEquals(18, query.size)
+        assertTrue(!query.containsKey("device_id"))
+        assertTrue(!query.containsKey("iid"))
+    }
 }
