@@ -30,6 +30,11 @@ android {
                 java.srcDirs("src/vc2/kotlin")
                 jniLibs.srcDir("src/vc2/jniLibs")
             }
+            // 桌面名「红果TV·融合」的覆盖在 src/vc2/res。**必须挂到 buildType 源集**：
+            // 挂在 main 里会和 main 的 app_name 撞成 Duplicate resources（2026-12-03 实踩），
+            // 只有 buildType 的优先级高于 main，才能按语言覆盖。
+            getByName("debug").res.srcDirs("src/vc2/res")
+            getByName("release").res.srcDirs("src/vc2/res")
         }
     }
     signingConfigs {
