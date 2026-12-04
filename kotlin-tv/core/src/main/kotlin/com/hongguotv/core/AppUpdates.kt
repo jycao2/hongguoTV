@@ -12,7 +12,10 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class AppUpdate(val versionCode: Long, val versionName: String, val minSdk: Int,
-                     val tag: String, val fileName: String, val size: Long, val sha256: String, val notes: String) {
+                     val tag: String, val fileName: String, val size: Long, val sha256: String, val notes: String,
+                     /** 清单可选的「首选文件名」：0.37.2 起支持。用于将来去掉 -android8 后缀时双发 asset，
+                      *  新客户端优先取它，老客户端仍按 [fileName] 取带后缀的那个（同内容、同 SHA256）。 */
+                     val preferredName: String? = null) {
     fun newerThan(installed: Long, sdk: Int) = versionCode > installed && minSdk <= sdk
     companion object {
         const val REPOSITORY = "jycao2/hongguoTV"
@@ -45,12 +48,16 @@ data class AppUpdate(val versionCode: Long, val versionName: String, val minSdk:
             "objects.githubusercontent.com",
             "gh-proxy.org", "gh-proxy.com", "ghproxy.imciel.com", "api.gitproxy.dev",
         )
+        /** APK 文件名规则：0.37.1 起后缀可选（为去掉 -android8 铺路）。 */
+        private val APK_NAME = Regex("hongguotv-kotlin-[0-9](?:(?!-android)[0-9A-Za-z.+-]){0,80}(?:-android[58])?\\.apk")
         fun parse(json: String): AppUpdate {
             val o = JSONObject(json)
             require(o.getInt("schema") == 1 && o.getString("packageName") == "com.hongguotv.nativeapp") { "更新信息不匹配" }
             val apk = o.getJSONObject("apk")
+            // preferredName 容错：缺失/格式不合法都当没有，宁可回落 fileName 也不能让整份清单解析失败
+            val preferred = apk.optString("preferredName").takeIf { it.isNotBlank() && it.matches(APK_NAME) }
             val update = AppUpdate(o.getLong("versionCode"), o.getString("versionName"), o.getInt("minSdk"),
-                o.getString("tag"), apk.getString("name"), apk.getLong("size"), apk.getString("sha256").lowercase(), o.optString("notes").take(1500))
+                o.getString("tag"), apk.getString("name"), apk.getLong("size"), apk.getString("sha256").lowercase(), o.optString("notes").take(1500), preferred)
             require(update.versionCode in 1..Int.MAX_VALUE.toLong() && update.minSdk in 21..100)
             require(update.versionName.matches(Regex("[0-9][0-9A-Za-z.+-]{0,63}")))
             require(update.tag.matches(Regex("kotlin-v[0-9][0-9A-Za-z.+-]{0,80}")))
@@ -60,13 +67,17 @@ data class AppUpdate(val versionCode: Long, val versionName: String, val minSdk:
             // 0.37.1 起放宽为后缀可选（为将来去掉 -android8 铺路；本次发布的文件名仍带后缀，
             // 老客户端照常升级，真正切换后缀要等新版普及后再做）。逐字符负向前瞻 (?!-android)
             // 保证「无后缀」分支不会把 -android7 这类错误后缀当成版本号的一部分吞掉。
-            require(update.fileName.matches(Regex("hongguotv-kotlin-[0-9](?:(?!-android)[0-9A-Za-z.+-]){0,80}(?:-android[58])?\\.apk")))
+            require(update.fileName.matches(APK_NAME))
+            require(update.preferredName == null || update.preferredName.matches(APK_NAME))
             require(update.size in 1..MAX_APK_BYTES && update.sha256.matches(Regex("[0-9a-f]{64}")))
             return update
         }
     }
     /** Original GitHub URL for this APK; [AppUpdateRepository] will wrap it with mirrors. */
     val downloadUrl get() = "$RELEASES/download/$tag/$fileName"
+    /** 下载候选（首选名在前、清单名兜底）：双发 asset 过渡期两者内容与 SHA256 相同。 */
+    val downloadUrls: List<String> get() =
+        listOfNotNull(preferredName, fileName).distinct().map { "$RELEASES/download/$tag/$it" }
 }
 
 /** Streaming validation also protects a cached APK from partial downloads and stale metadata. */
@@ -159,24 +170,26 @@ class AppUpdateRepository : java.io.Closeable {
 
     fun download(update: AppUpdate, file: File, progress: (Int) -> Unit) {
         if (UpdateFiles.verify(file, update)) return
-        val base = update.downloadUrl
         val errors = ArrayList<String>()
-        for (wrap in AppUpdate.MIRRORS) {
-            val url = wrap(base)
-            var response: okhttp3.Response? = null
-            try {
-                response = http.newCall(request(url)).execute()
-                if (!response.isSuccessful) { errors += "HTTP${response.code}@${hostOf(url)}"; continue }
-                val body = response.body
-                if (body == null) { errors += "空响应@${hostOf(url)}"; continue }
-                if (body.contentLength() >= 0 && body.contentLength() != update.size) { errors += "长度不匹配@${hostOf(url)}"; continue }
-                body.byteStream().use { UpdateFiles.receive(it, file, update, progress) }
-                return
-            } catch (e: IOException) {
-                errors += "${e.message?.take(50) ?: "?"}@${hostOf(url)}"
-                file.delete()
-            } finally {
-                response?.close()
+        // 先试首选名（无后缀）、全挂再回落清单名：双发 asset 过渡期两者内容与 SHA256 相同
+        for (base in update.downloadUrls) {
+            for (wrap in AppUpdate.MIRRORS) {
+                val url = wrap(base)
+                var response: okhttp3.Response? = null
+                try {
+                    response = http.newCall(request(url)).execute()
+                    if (!response.isSuccessful) { errors += "HTTP${response.code}@${hostOf(url)}"; continue }
+                    val body = response.body
+                    if (body == null) { errors += "空响应@${hostOf(url)}"; continue }
+                    if (body.contentLength() >= 0 && body.contentLength() != update.size) { errors += "长度不匹配@${hostOf(url)}"; continue }
+                    body.byteStream().use { UpdateFiles.receive(it, file, update, progress) }
+                    return
+                } catch (e: IOException) {
+                    errors += "${e.message?.take(50) ?: "?"}@${hostOf(url)}"
+                    file.delete()
+                } finally {
+                    response?.close()
+                }
             }
         }
         throw IOException("安装包下载失败：${errors.joinToString("; ")}")

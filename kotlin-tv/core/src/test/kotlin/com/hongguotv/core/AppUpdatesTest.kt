@@ -24,6 +24,30 @@ class AppUpdatesTest {
         val update = update()
         assertTrue(update.newerThan(9, 26)); assertFalse(update.newerThan(10001, 36)); assertFalse(update.newerThan(10002, 36)); assertFalse(update.newerThan(9, 20))
     }
+    @Test fun preferredNameIsOptionalAndTriedFirst() {
+        // 过渡期：清单 apk.name 仍带 -android8（老客户端），preferredName 指向无后缀那份（新客户端）
+        val dual = json().put("minSdk", 21)
+        dual.getJSONObject("apk").apply {
+            put("name", "hongguotv-kotlin-0.37.3-android8.apk")
+            put("preferredName", "hongguotv-kotlin-0.37.3.apk")
+        }
+        val parsed = AppUpdate.parse(dual.toString())
+        assertEquals("hongguotv-kotlin-0.37.3.apk", parsed.preferredName)
+        assertEquals(listOf(
+            "https://github.com/jycao2/hongguoTV/releases/download/kotlin-v0.9.0-build.1/hongguotv-kotlin-0.37.3.apk",
+            "https://github.com/jycao2/hongguoTV/releases/download/kotlin-v0.9.0-build.1/hongguotv-kotlin-0.37.3-android8.apk"
+        ), parsed.downloadUrls)
+        // 没有 preferredName：只按清单名下载
+        assertNull(update().preferredName)
+        assertEquals(listOf(update().downloadUrl), update().downloadUrls)
+        // 格式不合法的 preferredName 直接忽略，不能让整份清单解析失败
+        val bad = json()
+        bad.getJSONObject("apk").put("preferredName", "../../evil.apk")
+        val tolerated = AppUpdate.parse(bad.toString())
+        assertNull(tolerated.preferredName)
+        assertEquals(tolerated.fileName, tolerated.downloadUrls.single().substringAfterLast('/'))
+    }
+
     @Test fun acceptBothAndroid5AndAndroid8ApkNames() {
         // 0.28.0 及更早的存量客户端只发布过 -android8.apk 清单，minSdk 下探后改用 -android5.apk；
         // 解析必须两种后缀都收，否则总有一批存量客户端「更新信息格式不正确」
