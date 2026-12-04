@@ -22,7 +22,10 @@ data class BackupSettings(val quality: Int=1080,val speed: Float=1f,val autoNext
     // 设置页左栏分类顺序（逗号分隔分类 key，用户 2026-11-25）：空=默认顺序；未知 key 忽略、缺失 key 按默认补齐
     val railOrder: String="",
     // 界面语言（2026-11-26）：zh/tw/en，空=跟随系统。语言是显示偏好、不是设备绑定信息，随备份迁移
-    val language: String="") {
+    val language: String="",
+    /** 观看记录/收藏自动同步到云端（2026-12-04）：默认关=只手动同步；开=前台每 10 分钟静默上传一次。
+     *  依赖登录态，但登录凭证本身不进备份，所以这里只记「要不要自动」，换设备恢复后仍需重新登录。 */
+    val autoCloudSync: Boolean=false) {
     fun json()=JSONObject().put("quality",quality).put("speed",speed.toDouble()).put("autoNext",autoNext).put("type",type.storedValue).put("frame",frame.name).put("autoSeason",autoSeason).put("danmaku",danmaku)
         .put("danmakuOpacity",danmakuOpacity).put("danmakuFont",danmakuFont).put("danmakuSpeed",danmakuSpeed).put("danmakuRows",danmakuRows).put("showClock",showClock).put("sourceHidden",sourceHidden)
         .put("navHidden",JSONArray(navHidden.filter { it in LibraryBackup.NAV_KEYS }.sorted())).put("feedAutoSwipe",feedAutoSwipe)
@@ -34,6 +37,7 @@ data class BackupSettings(val quality: Int=1080,val speed: Float=1f,val autoNext
         .put("favoriteSort",favoriteSort)
         .put("railOrder",railOrder)
         .put("language",language)
+        .put("autoCloudSync",autoCloudSync)
 }
 
 /** 待机屏保档位（用户 2026-11-19）：分钟数，0=关闭；非播放页空闲超过设定时长后盖全屏时钟。
@@ -248,6 +252,8 @@ object LibraryBackup {
         val railOrder=settings.optString("railOrder","").take(300)
         // 界面语言：旧备份缺字段时空串（=跟随系统）；非法值回落空串
         val language=settings.optString("language","").takeIf { it in L10n.SUPPORTED || it==L10n.FOLLOW_SYSTEM } ?: L10n.FOLLOW_SYSTEM
+        // 自动同步到云端：旧备份没有该字段时默认关（=保持原有的手动同步行为）
+        val autoCloudSync=settings.optBoolean("autoCloudSync",false)
         // 三方源：旧备份没有该字段时静默为空；非法接口直接跳过，不影响整体恢复。
         // v2 字段（type/headers/元数据）缺失时回落 v1 默认值，新旧备份双向兼容
         val thirdSources=if(o.has("thirdSources")) o.rows("thirdSources",ThirdSourceConfig.MAX).mapNotNull { row ->
@@ -305,7 +311,7 @@ object LibraryBackup {
                 }.getOrNull()
             }
         }.getOrDefault(emptyList()) else emptyList()
-        return BackupData(favorites,history,watchedIds,searches,BackupSettings(quality,speed.toFloat(),autoNext,type,frame,autoSeason,danmaku,danmakuOpacity,danmakuFont,danmakuSpeed,danmakuRows,showClock,sourceHidden,navHidden,feedAutoSwipe,screensaverMinutes,screensaverStyle,screensaverMuted,screensaverMedia,screensaverFit,screensaverInterval,screensaverClockPos,softQuality,autoSkip,seekStep,fastSpeed,menuKeyAction,dpadUpDownAction,mouseRightAction,favoriteSort,railOrder,language),later,hiddenIds,favoriteGroups,thirdSources,thirdHistory,thirdFavorites)
+        return BackupData(favorites,history,watchedIds,searches,BackupSettings(quality,speed.toFloat(),autoNext,type,frame,autoSeason,danmaku,danmakuOpacity,danmakuFont,danmakuSpeed,danmakuRows,showClock,sourceHidden,navHidden,feedAutoSwipe,screensaverMinutes,screensaverStyle,screensaverMuted,screensaverMedia,screensaverFit,screensaverInterval,screensaverClockPos,softQuality,autoSkip,seekStep,fastSpeed,menuKeyAction,dpadUpDownAction,mouseRightAction,favoriteSort,railOrder,language,autoCloudSync),later,hiddenIds,favoriteGroups,thirdSources,thirdHistory,thirdFavorites)
     }
     /** Existing favorites stay first; only newer imported progress replaces a local record. */
     fun merge(local: BackupData,incoming: BackupData,restoreSettings: Boolean): BackupData {

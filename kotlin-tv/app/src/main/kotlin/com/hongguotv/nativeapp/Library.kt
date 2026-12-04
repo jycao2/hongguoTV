@@ -280,6 +280,13 @@ class Library(context: Context) {
     var language: String
         get() = prefs.getString("language", null)?.takeIf { it in tvLanguages } ?: L10n.FOLLOW_SYSTEM
         set(value) { prefs.edit().putString("language", value.takeIf { it in tvLanguages } ?: L10n.FOLLOW_SYSTEM).apply() }
+    /**
+     * 观看记录/收藏自动同步到云端（2026-12-04）：默认关，只走手动「同步本机到云端」。
+     * 开了之后由前台定时器每 10 分钟静默上传一次，本机记录没有变化就不发请求。
+     */
+    var autoCloudSync: Boolean
+        get() = prefs.getBoolean("autoCloudSync", false)
+        set(value) { prefs.edit().putBoolean("autoCloudSync", value).apply() }
     /** 排行榜「上新」视图上次用的时间窗：记住偏好，下次进区不用重新选。本机偏好，不进备份。 */
     var newReleaseWindow: String
         get() = prefs.getString("newReleaseWindow", null).orEmpty()
@@ -329,7 +336,8 @@ class Library(context: Context) {
             mouseRightAction = extra["mouseRightAction"] as? String ?: s.mouseRightAction,
             favoriteSort = extra["favoriteSort"] as? String ?: s.favoriteSort,
             railOrder = extra["railOrder"] as? String ?: s.railOrder,
-            language = extra["language"] as? String ?: s.language))
+            language = extra["language"] as? String ?: s.language,
+            autoCloudSync = extra["autoCloudSync"] as? Boolean ?: s.autoCloudSync))
     }
 
     /** 由 MainActivity 注入：播放器键位偏好（playback-extras-v1）与收藏排序随备份写出/恢复。 */
