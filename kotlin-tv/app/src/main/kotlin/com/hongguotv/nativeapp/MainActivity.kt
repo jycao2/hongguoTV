@@ -263,6 +263,8 @@ class MainActivity: Activity() {
     private var lastCloudSig=0
     private var prefetchAttemptAt=0L
     private var prefetchAttempts=0
+    /** 已就绪但「不预挂」的日志去重键：避免 tick 每秒重复打。 */
+    private var prefetchHoldLogged=""
     /** 下一集已预挂进播放列表时，按 → 直接让播放器内部切（不重建播放器）。 */
     private val seamlessNextOnSkip=true
     private var homeScreen: HomeScreen?=null
@@ -365,12 +367,52 @@ class MainActivity: Activity() {
     private lateinit var root: FrameLayout
     /** root 的外壳：换集过渡层挂这一层，页面怎么 removeAllViews 都盖得住。 */
     private lateinit var shell: FrameLayout
+    /** 过渡层专用宿主：页面重建不影响它，避免两段加载之间闪一下。 */
+    private lateinit var overlay: FrameLayout
+    /** 过渡块整块的呼吸动画（与详情页 loadingBlock 一致）。 */
+    private var freezePulse: ObjectAnimator?=null
+    /** 自由刷剧入场页的呼吸动画（撤场时要停）。 */
+    private var feedTransitionPulse: ObjectAnimator?=null
+    /** 自由刷剧入场页小字的跑点任务。 */
+    private var freeFeedDots: Runnable?=null
     /** 换集过渡层：冻结的上一帧 + 中央转圈，新一集首帧出来才撤（2026-11-19）。 */
     private var freezeLayer: FrameLayout?=null
     private var freezeShownAt=0L
     /** 换集过渡开始时刻：这段时间内的 IOException: Canceled 是主动停流造成的，要忽略（0=不在过渡） */
     private var transitionFrom=0L
     private var freezeTip: TextView?=null
+    /** 过渡层里的剧名行（可选）：进播放页的加载层要与详情页 loadingBlock 观感一致。 */
+    private var freezeHeading: TextView?=null
+    /** 详情页 loadingBlock 在屏幕上的中心 Y（px）：播放页过渡层照它对位，
+     *  否则「接着看」进去会先看到详情页那块、再看到屏幕正中那块，两次位置不一致（2026-12-05）。 */
+    private var loadingBlockCenterY=-1f
+    /** 当前页面上那块「正在加载剧集」的引用：拆页前现场量它的屏幕位置，别用可能过期的记录值。 */
+    private var loadingBlockRef: View?=null
+    private var freezeDotsJob: Runnable?=null
+    /** 轻量详情 → 完整详情（相关推荐/同名季）的后台补齐是否在跑。 */
+    private var detailEnriching=false
+    /** 补齐请求的最近一次发起时间：失败后别每秒重试（片尾检查每秒都会走）。 */
+    private var detailEnrichAt=0L
+    /** 正在等「同名季」回来做连播判断：补齐完成后必须回来重新判一次，不能只挂着不管。 */
+    private var seasonCheckPending=false
+    /** 本集已经为连播判断补过一次详情，避免反复请求形成死循环。 */
+    private var seasonEnrichTried=false
+    /** 起播 6 秒后补齐详情页才用得到的数据：避开 3 秒的下一集预取，不和取址抢连接。 */
+    private val detailEnrichJob=Runnable {
+        val cur=detail
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(cur!=null && !detailEnriching && screen=="player" && !playError &&
+            cur.related.isEmpty() && cur.sameName.isEmpty() && now-detailEnrichAt>60_000L) {
+            detailEnriching=true; detailEnrichAt=now
+            work({ repository.detail(cur.series.id) }, { full ->
+                detailEnriching=false
+                if(detail?.series?.id==full.series.id) detail=full
+                android.util.Log.i("HongguoTV","Detail enrich id=${full.series.id} related=${full.related.size} sameName=${full.sameName.size}")
+            }, { detailEnriching=false })
+        }
+    }
+    /** 过渡层期间被压下的「显示 HUD」请求：撤层后补一次，不丢用户的操作反馈。 */
+    private var hudPendingWhileFreeze=false
     private var freezeFade: Runnable?=null
     /** 正在淡出的过渡层（连按换集时先收掉它，避免两层半透明叠在一起发灰） */
     private var freezeFading: FrameLayout?=null
@@ -379,6 +421,15 @@ class MainActivity: Activity() {
     /** issue #43：首帧回调后延迟淡出的任务。首帧刚输出时合成器还没把绿缓冲换成真实画面，
      *  立刻淡出会露出约 2 帧绿帧（66ms），推迟 100ms 再撤。换集/撤层时必须取消，避免误伤下一集的过渡层。 */
     private var freezeFirstFrameFade: Runnable?=null
+    /** issue #47：片尾预抓帧。播完前抓一帧备用，自动续播的切换瞬间盖上去，
+     *  这样既不用提前切集（片尾台词不会被吞），也不会在解码器交接时露出黑底。 */
+    private var outroShot: Bitmap?=null
+    /** [outroShot] 属于哪一集，防止换了集还拿上一集的帧去盖。 */
+    private var outroShotEpisode=-1
+    /** 过渡层期间的音量暂存（issue #47 后续）：新集音频先出声、画面还在解码，会出现
+     *  「有声无画」1~2 秒。切集瞬间把音量压到 0，首帧淡出时再恢复；-1 表示当前没压着。 */
+    private var volumeBeforeTransition=-1f
+    private val unmuteAfterFrame=Runnable { restoreTransitionVolume() }
     private fun cancelFreezeFirstFrameFade() {
         freezeFirstFrameFade?.let { main.removeCallbacks(it) }; freezeFirstFrameFade=null
     }
@@ -392,7 +443,9 @@ class MainActivity: Activity() {
     /** 自动连播（用户没按键）时转圈/文案的延迟：快切全程只有「上一帧 → 新画面」，
      *  500ms 内首帧到了就压根不显示 loading；手动按键换集仍用 0ms 即时反馈。 */
     private val FREEZE_LOADING_DELAY_AUTO=500L
-    /** 片尾前多久主动接管自动续播（tick 是 1 秒一次，必须大于 1000ms 才能保证采样落在窗口内）。 */
+    /** 片尾前多久预抓一帧（tick 是 1 秒一次，必须大于 1000ms 才能保证采样落在窗口内）。
+     *  issue #47 之前这里是「提前 1.3 秒切集」，代价是吞掉片尾 1~2 秒台词；
+     *  现在只抓帧不切集，切换交给 ExoPlayer 播完自动推进。 */
     private val AUTO_NEXT_FREEZE_LEAD_MS=1300L
     private var backdropView: ImageView?=null
     private var backdropBitmap: Bitmap?=null
@@ -639,6 +692,10 @@ class MainActivity: Activity() {
                 if(hud.visibility==View.VISIBLE) updatePlaybackText()
                 danmakuLoader?.let { loader -> if(player?.isPlaying==true) { val position=currentPosition(); io.execute { runCatching { loader.loadUpTo(position) } } } }
                 maybePrefetch()
+                // 片尾前 30 秒把「同名季」补齐：轻量详情只带剧集列表，系列剧连播要靠这个字段
+                player?.let { pl ->
+                    if(detail?.sameName?.isEmpty()==true && pl.duration>0 && pl.duration-pl.currentPosition in 1..30_000L) detailEnrichJob.run()
+                }
                 val p=player; val data=detail
                 if(p!=null && data!=null && playbackReady && !playError && outroSkipSeconds>0 && !outroTriggered && p.isPlaying) {
                     val remaining=p.duration-p.currentPosition
@@ -650,16 +707,20 @@ class MainActivity: Activity() {
                         } else if(continueToNextSeason()) { /* season jump in progress */ }
                     }
                 }
-                // 片尾自动续播：下一集已经预挂进播放列表时，ExoPlayer 会用 REASON_AUTO 自己切过去，
-                // 而那个回调发生在切换「之后」，解码器交接的黑底来不及盖（用户 2026-11-20 报的就是这里）。
-                // 所以在片尾前主动接管，走和手动换集同一套冻结逻辑；用户没按键，
-                // loading 延迟 500ms 才出现，500ms 内切完就只看到「上一帧 → 新画面」。
+                // 片尾自动续播（issue #47 起改法）：下一集已经预挂进播放列表，ExoPlayer 播完会用
+                // REASON_AUTO 自己切过去，那个回调发生在切换「之后」，解码器交接的黑底来不及盖
+                //（用户 2026-11-20 报的）。以前靠「片尾前 1.3 秒主动切集」来抢时机，代价是片尾
+                // 1~2 秒台词被吞（issue #47）。现在改成：**只预抓一帧，不切集**，切换仍由播放器在
+                // 播完之后自己做，在 onMediaItemTransition(AUTO) 里用这帧把交接的黑底盖住。
                 if(p!=null && data!=null && playbackReady && !playError && !outroTriggered && queuedNextId.isNotEmpty()
-                    && p.isPlaying && freezeLayer==null && library.autoNext && episodeIndex<data.episodes.lastIndex) {
+                    && p.isPlaying && library.autoNext && episodeIndex<data.episodes.lastIndex && outroShot==null) {
                     val d=p.duration
                     if(d>0) {
                         val remaining=d-p.currentPosition
-                        if(remaining in 1..AUTO_NEXT_FREEZE_LEAD_MS) seamlessNext(silent=true)
+                        if(remaining in 1..AUTO_NEXT_FREEZE_LEAD_MS) {
+                            outroShotEpisode=episodeIndex
+                            captureOutroShot()
+                        }
                     }
                 }
                 val now=android.os.SystemClock.elapsedRealtime()
@@ -775,6 +836,15 @@ class MainActivity: Activity() {
         window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         library=Library(this); artwork=ArtworkLoader(this); tvTools=TvTools(this); extras=PlaybackExtras(this); root=FrameLayout(this).apply { setBackgroundColor(bg) }
         shell=FrameLayout(this).apply { addView(root,FrameLayout.LayoutParams(-1,-1)); setContentView(this) }
+        // 过渡层的独立宿主（2026-12-05）：挂在 Activity 内容层最上面，不随页面重建被拆掉。
+        // 之前挂在 shell 上，base() 里 root.removeAllViews() 会把它连根拔起，换页面时闪一下。
+        overlay=FrameLayout(this).apply {
+            isClickable=false; isFocusable=false
+            // 不参与焦点与无障碍：它只是显示层，不能拦遥控器的焦点移动
+            descendantFocusability=android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        (findViewById<ViewGroup>(android.R.id.content))?.addView(overlay,FrameLayout.LayoutParams(-1,-1))
         // 上新区沿用上次选择的时间窗（只在本机记，识别不了的值回落到默认档）
         newReleaseWindow=library.newReleaseWindow.takeIf { id -> NEW_RELEASE_WINDOWS.any { it.first==id } } ?: NEW_RELEASE_WINDOWS[0].first
         setupMouseGestures()
@@ -813,13 +883,14 @@ class MainActivity: Activity() {
             mapOf("autoSkip" to extras.autoSkipUnplayable,"seekStep" to extras.seekStepSeconds,"fastSpeed" to extras.longPressSpeed,
                 "menuKeyAction" to extras.menuKeyAction,"dpadUpDownAction" to extras.dpadUpDownAction,
                 "mouseRightAction" to extras.mouseRightAction,"favoriteSort" to library.favoriteSort,
-                "railOrder" to library.railOrder,"language" to library.language)
+                "railOrder" to library.railOrder,"language" to library.language,
+                "autoCloudSync" to library.autoCloudSync)
         }
         library.extrasRestore={ s ->
             extras.autoSkipUnplayable=s.autoSkip; extras.seekStepSeconds=s.seekStep; extras.longPressSpeed=s.fastSpeed
             extras.menuKeyAction=s.menuKeyAction; extras.dpadUpDownAction=s.dpadUpDownAction; extras.mouseRightAction=s.mouseRightAction
             library.favoriteSort=s.favoriteSort; library.railOrder=s.railOrder
-            library.language=s.language
+            library.language=s.language; library.autoCloudSync=s.autoCloudSync
         }
         InstallStatsPing.startOnce(applicationContext)
         backdropView=ImageView(this).apply { scaleType=ImageView.ScaleType.FIT_XY; importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
@@ -965,7 +1036,7 @@ class MainActivity: Activity() {
         }
     }
     private fun base(title: String?=null): LinearLayout {
-        cancelLoadingAnim()
+        cancelLoadingAnim(); loadingBlockRef=null
         root.removeAllViews(); root.setBackgroundColor(bg)
         backdropView?.takeIf { backdropBitmap!=null }?.let { root.addView(it,FrameLayout.LayoutParams(-1,-1)) }
         val container=column(); val horizontal=dp(widthDp()*.05f); val vertical=(resources.displayMetrics.heightPixels*.05f).toInt()
@@ -1124,9 +1195,10 @@ class MainActivity: Activity() {
      * 详情页加载过渡块（用户 2026-11-22）：居中的旋转指示器 + 加粗剧名 + 呼吸点状态行，
      * 整块做呼吸透明度动画；毛玻璃封面背景透出，替换掉原来缩在左上角的一行小字。
      */
-    private fun loadingBlock(parent: LinearLayout,title: String) {
-        cancelLoadingAnim()
-        val status=text("正在加载剧集",14f,white).apply { alpha=0.75f }
+    /** 加载块（转圈 + 剧名 + 状态行）：详情页与播放页过渡层共用这一份构造，
+     *  两边尺寸/间距/字号完全一致，切换时不会出现「文案跳一下」（2026-12-05）。 */
+    private fun loadingBlockView(title: String): Triple<LinearLayout,TextView,TextView> {
+        val status=text(L10n.tr("正在加载剧集"),14f,white).apply { alpha=0.75f }
         val block=column().apply {
             tag="loading_block"
             gravity=Gravity.CENTER
@@ -1134,14 +1206,21 @@ class MainActivity: Activity() {
                 isIndeterminate=true
                 indeterminateTintList=android.content.res.ColorStateList.valueOf(accent)
             },lp(-2,-2).apply { gravity=Gravity.CENTER_HORIZONTAL })
-            addView(text(title,19f,white).apply { setTypeface(null,Typeface.BOLD); gravity=Gravity.CENTER },
-                lp(-2,-2).apply { topMargin=dp(14) })
+            addView(text(title,19f,white).apply {
+                setTypeface(null,Typeface.BOLD); gravity=Gravity.CENTER
+                maxLines=2; ellipsize=android.text.TextUtils.TruncateAt.END; maxWidth=dp(620)
+            },lp(-2,-2).apply { topMargin=dp(14) })
             addView(status,lp(-2,-2).apply { topMargin=dp(9) })
         }
+        return Triple(block,block.getChildAt(1) as TextView,status)
+    }
+    private fun loadingBlock(parent: LinearLayout,title: String) {
+        cancelLoadingAnim()
+        val (block,_,status)=loadingBlockView(title)
         parent.addView(block,lp(-1,0).apply { weight=1f; topMargin=dp(20) })
-        loadingPulseAnim=ObjectAnimator.ofFloat(block,View.ALPHA,0.55f,1f).apply {
-            duration=900; repeatCount=ObjectAnimator.INFINITE; repeatMode=ObjectAnimator.REVERSE; start()
-        }
+        loadingBlockRef=block
+        // 不呼吸：与播放页过渡层保持一致，切换时不会有亮度跳变（2026-12-05）
+        block.alpha=1f
         var dots=0
         val tick=object: Runnable {
             override fun run() {
@@ -2610,9 +2689,27 @@ class MainActivity: Activity() {
         }
         val sub=text("正在挑你爱看的第一部…",15f,muted).apply { gravity=Gravity.CENTER; alpha=0f; setPadding(0,dp(12),0,0) }
         val box=column().apply { gravity=Gravity.CENTER }
+        // 入场页不要 loading 圈：小字幕跑点就够（用户 2026-12-05）
+        // 去掉文案里固定的「…」，改由跑点负责（用户 2026-12-05）
+        val baseSub=sub.text.toString().replace(Regex("[…\\.]+$"),"").trim()
+        sub.text=baseSub
+        var subDots=0
+        val dotsTick=object: Runnable {
+            override fun run() {
+                subDots=(subDots+1)%4
+                sub.text=baseSub+"·".repeat(subDots)
+                main.postDelayed(this,420L)
+            }
+        }
         box.addView(title,lp(-1,-2)); box.addView(sub,lp(-1,-2))
+        main.postDelayed(dotsTick,420L)
+        freeFeedDots=dotsTick
         layer.addView(box,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
-        root.addView(layer,FrameLayout.LayoutParams(-1,-1))
+        // 挂到独立宿主：起点是 catalog 还是详情页重建，都不会把它拆掉
+        overlay.addView(layer,FrameLayout.LayoutParams(-1,-1))
+        ObjectAnimator.ofFloat(box,View.ALPHA,0.72f,1f).apply {
+            duration=1000; repeatCount=ObjectAnimator.INFINITE; repeatMode=ObjectAnimator.REVERSE
+        }.also { feedTransitionPulse=it }.start()
         feedTransition=layer
         ValueAnimator.ofInt(0,238).apply {
             duration=360; addUpdateListener { layer.setBackgroundColor(Color.argb(it.animatedValue as Int,0,0,0)) }; start()
@@ -2621,10 +2718,23 @@ class MainActivity: Activity() {
         sub.animate().alpha(1f).setStartDelay(230).setDuration(260).start()
     }
 
+    /** 抓当前页面位图：进播放前用它当过渡层的底，拆页瞬间不会露黑底（2026-12-05）。 */
+    private fun capturePageBitmap(): Bitmap? = runCatching {
+        if(root.width<=0 || root.height<=0) return null
+        val bmp=Bitmap.createBitmap(root.width,root.height,Bitmap.Config.ARGB_8888)
+        root.draw(android.graphics.Canvas(bmp))
+        bmp
+    }.getOrNull()
+
     private fun dismissFreeFeedTransition() {
         val layer=feedTransition ?: return
         feedTransition=null
-        runCatching { root.removeView(layer) }
+        feedTransitionPulse?.cancel(); feedTransitionPulse=null
+        freeFeedDots?.let { main.removeCallbacks(it) }; freeFeedDots=null
+        // 淡出再拆：直接 remove 会硬切，接着看/自由刷剧的第一帧就会“跳”一下
+        layer.animate().alpha(0f).setDuration(180).withEndAction {
+            runCatching { overlay.removeView(layer) }
+        }.start()
     }
 
     /** 队列有货直接过，没货（或正在拉）就挂到 loadRecommendFeed 的等待链上。 */
@@ -2798,11 +2908,23 @@ class MainActivity: Activity() {
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 val dir=if(event.keyCode==KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
                 if(event.action==KeyEvent.ACTION_DOWN) {
-                    if(event.repeatCount==0) { feedLongDir=dir; feedLongSeeking=false; main.removeCallbacks(feedLongRunnable); main.postDelayed(feedLongRunnable,550) }
-                    else if(feedLongSeeking) seek(dir,event.repeatCount)
+                    if(event.repeatCount==0) {
+                        feedLongDir=dir; feedLongSeeking=false; main.removeCallbacks(feedLongRunnable)
+                        // 注入/部分遥控会直接带 FLAG_LONG_PRESS：立刻按长按处理，别再等 550ms
+                        if(event.flags and KeyEvent.FLAG_LONG_PRESS!=0) feedLongRunnable.run()
+                        else main.postDelayed(feedLongRunnable,550)
+                    }
+                    // 已经出现 repeat（或注入的 FLAG_LONG_PRESS）说明按住了：立刻进长按态，
+                    // 不用非等 550ms 计时器（部分遥控/注入的重复键比计时器先到）
+                    else if(!feedLongSeeking) feedLongRunnable.run()
+                    else if(dir<0) seek(dir,event.repeatCount)
                 } else {
                     main.removeCallbacks(feedLongRunnable)
-                    if(feedLongSeeking) { feedLongSeeking=false; feedLongDir=0; updatePlaybackText(); showHud() }
+                    if(feedLongSeeking) {
+                        feedLongSeeking=false
+                        val wasForward=feedLongDir>0; feedLongDir=0
+                        if(wasForward) stopFastForward() else { updatePlaybackText(); showHud() }
+                    }
                     else feedSkipEpisode(dir)
                 }
                 return true
@@ -2840,7 +2962,14 @@ class MainActivity: Activity() {
     /** feed 长按 ←/→ 的定时器：到时转 seek 模式，UP 前到达才算长按，短按仍走换集。 */
     private var feedLongDir=0
     private var feedLongSeeking=false
-    private val feedLongRunnable=Runnable { feedLongSeeking=true; if(feedLongDir!=0) seek(feedLongDir,0) }
+    /** feed 长按方向键：右键=倍速快进（与点播播放页一致，2026-12-05 用户要求），左键=连续回退。 */
+    private val feedLongRunnable=Runnable {
+        feedLongSeeking=true
+        when {
+            feedLongDir>0 -> startFastForward()
+            feedLongDir<0 -> seek(-1,0)
+        }
+    }
     /** feed 长按确认的定时器：到时进详情；短按（UP 前未到时）走暂停/继续。 */
     private var feedCenterFired=false
     private val feedCenterRunnable=Runnable {
@@ -3609,6 +3738,15 @@ class MainActivity: Activity() {
                 accountRow.value=accountManager.accountLabel
                 bindPane(accountRow)
             })
+        // 自动同步（2026-12-04 用户要求）：默认关，保持「点一下才上传」；开了由前台定时器每 10 分钟
+        // 静默同步一次，本机记录没有变化就不发请求（判定见 AccountManager.autoSync）。
+        lateinit var autoCloudSyncButton: SettingRow
+        autoCloudSyncButton=toggleSetting(device,"自动同步到云端",library.autoCloudSync,{
+            library.autoCloudSync=it
+            // 打开时重置计时，避免刚打开就撞上「上次同步很久以前」而被立刻触发
+            lastAutoSyncAt=android.os.SystemClock.elapsedRealtime()
+        },desc="开启后每 10 分钟把本机新增的观看记录与收藏静默上传一次，只在列表页空闲时执行；"+
+            "本机没有变化就不发请求。关闭则只在点「同步本机到云端」时上传。需先登录红果账号。")
         // 上报观看进度 = 官方推荐画像的信号来源；关掉只是「猜你喜欢」不再因你而变，云端历史/收藏照常
         // 归类到设备与数据（跟账号一起属于「我的数据」），不再夹在播放开关里（用户 2026-11-19）
         lateinit var reportButton: SettingRow
@@ -4527,7 +4665,11 @@ class MainActivity: Activity() {
             // 自由刷剧：过渡动画揭开后直接进播放，中间的「正在加载剧集…」详情页不显示（用户 2026-11-18），保持纯黑过渡
             if(recommendMode) { built.visibility=View.GONE; root.setBackgroundColor(Color.BLACK) } else loadingBlock(built,series.title)
         }
+        // 埋点（2026-12-05）：统计详情耗时分布，决定要不要做「并行起播」。
+        // 只打日志，不改任何行为；后续可据此定阈值或删掉。
+        val detailStartedAt=android.os.SystemClock.elapsedRealtime()
         val apply:(Detail)->Unit={ result ->
+            android.util.Log.i("HongguoTV","Detail timing id=${series.id} preloaded=${preloaded!=null} resume=$resume took=${android.os.SystemClock.elapsedRealtime()-detailStartedAt}ms episodes=${result.episodes.size}")
             detail=result; library.observeFavorite(series.id,result.episodes.size,System.currentTimeMillis(),acknowledge=true)
             val cloudResume=pendingCloudResume.takeIf { it?.series?.id==series.id }; pendingCloudResume=null
             val target=if(cloudResume!=null) {
@@ -4539,11 +4681,34 @@ class MainActivity: Activity() {
                 ResumePlayback.target(result.episodes,progress?.episodeId,progress?.position ?: 0,progress?.completed==true)
             }
             episodeIndex=target.index; group=episodeIndex/20
-            if(resume) playEpisode(target.index,target.position,autoplay=detailAutoplay,preservePlayer=keepPlayer) else showDetail(false)
+            if(resume) {
+                // 详情页那块「正在加载剧集」在拆页时会瞬间消失，播放页的层要等 playEpisode 里才挂上，
+                // 中间露 1~2 帧空白＝用户看到的「一闪」。拆页前先把同一块层挂上，playEpisode 复用这一层。
+                if(screen=="detail" && freezeLayer==null) {
+                    // 现场量一次：这块马上要被拆掉，用它的真实位置对齐过渡层
+                    loadingBlockRef?.takeIf { it.isAttachedToWindow }?.let { v ->
+                        val loc=IntArray(2); v.getLocationOnScreen(loc)
+                        if(v.height>0) loadingBlockCenterY=loc[1]+v.height/2f
+                    }
+                    val shot=capturePageBitmap() ?: backdropBitmap
+                    android.util.Log.i("HongguoTV","EnterLayer shot=${if(shot!=null) "page" else "none"} backdrop=${backdropBitmap!=null}")
+                    showFreezeLayer(shot,L10n.tr("正在加载剧集"),0L,result.series.title)
+                }
+                playEpisode(target.index,target.position,autoplay=detailAutoplay,preservePlayer=keepPlayer)
+                // detailFeed 只有剧集列表，没有「相关推荐/同名季」（详情页才用）。
+                // 起播 6 秒后再补：3 秒时代码会预取下一集，抢连接会让起播/换集变慢。
+                if(result.related.isEmpty() && result.sameName.isEmpty()) {
+                    main.removeCallbacks(detailEnrichJob)
+                    main.postDelayed(detailEnrichJob,6000L)
+                }
+            } else showDetail(false)
         }
         android.util.Log.i("HongguoTV","Detail open preloaded=${preloaded!=null} keepPlayer=$keepPlayer resume=$resume")
         if(preloaded!=null) apply(preloaded)
-        else work({ if(recommendMode) repository.detailFeed(series.id) else repository.detail(series.id) }, apply, { problem ->
+        // 起播只要「剧名 + 全集列表」：resume 与自由刷剧都用 detailFeed，跳过 detail() 里的
+        // 「相关推荐 / 同名补季」扫描（实测算这两项白花约 2 秒，且只有详情页会用到）。
+        else work({ if(recommendMode || resume) repository.detailFeed(series.id) else repository.detail(series.id) }, apply, { problem ->
+            android.util.Log.i("HongguoTV","Detail timing id=${series.id} resume=$resume FAILED took=${android.os.SystemClock.elapsedRealtime()-detailStartedAt}ms")
             // 详情都没取到：过渡层留着只会一直转圈盖住错误页
             releaseFreeze()
             val host=body ?: base(series.title)
@@ -4781,10 +4946,64 @@ class MainActivity: Activity() {
         // 抓帧前暂停的那一下要还回去：用户本来在播，切完必须继续播
         if(wantPlay && player?.playWhenReady==false) runCatching { player?.play() }
     }
+    /**
+     * issue #47：片尾预抓一帧。只读 TextureView 当前画面，**不暂停、不挂层**，播放完全不受影响。
+     * 抓帧失败（刚建播放器、Surface 未就绪）就留空，下一秒 tick 会再试一次。
+     */
+    private fun captureOutroShot() {
+        val pv=playerView ?: return
+        val texture=pv.videoSurfaceView as? TextureView ?: return
+        if(texture.width<=0 || texture.height<=0) return
+        val raw=runCatching { texture.getBitmap() }.getOrNull() ?: return
+        val fit=minOf(1f, FREEZE_MAX_EDGE/maxOf(raw.width,raw.height).toFloat())
+        val shot=runCatching {
+            Bitmap.createScaledBitmap(raw,(raw.width*fit).toInt().coerceAtLeast(2),(raw.height*fit).toInt().coerceAtLeast(2),true)
+        }.getOrNull()
+        // createScaledBitmap 尺寸没变时会返回同一个实例，回收前要判一下
+        if(shot!==raw) runCatching { raw.recycle() }
+        if(shot!=null) outroShot=shot else outroShotEpisode=-1
+    }
+
+    /** 丢弃预抓帧。已经交给过渡层的那一份不在这里回收（字段已置空），由图层持有到撤层。 */
+    private fun releaseOutroShot() {
+        outroShot?.recycle()
+        outroShot=null; outroShotEpisode=-1
+    }
+
+    /**
+     * 过渡层期间先把新集的声音压住（issue #47 后续）：自动续播切到下一集时，音频几乎是立刻
+     * 出声的，而视频首帧要等解码器，中间 1~2 秒就成了「上一集定格 + loading，但已经是下一集的声」。
+     * 压到首帧淡出再放开，音画就对齐了。看门狗 6 秒兜底，避免加载失败时一直没声音。
+     */
+    private fun muteUntilFirstFrame() {
+        val p=player ?: return
+        if(volumeBeforeTransition>=0f) return
+        volumeBeforeTransition=runCatching { p.volume }.getOrDefault(1f)
+        runCatching { p.volume=0f }
+        main.removeCallbacks(unmuteAfterFrame)
+        main.postDelayed(unmuteAfterFrame,6000L)
+    }
+
+    /** 恢复过渡前的音量（幂等）。用户本来静音的话这里也还原成 0，不会替他开声音。 */
+    private fun restoreTransitionVolume() {
+        if(volumeBeforeTransition<0f) return
+        val restore=volumeBeforeTransition
+        volumeBeforeTransition=-1f
+        main.removeCallbacks(unmuteAfterFrame)
+        runCatching { player?.volume=restore }
+    }
+
     /** 把过渡层挂到 shell 上（root 重建不会带走它）。重复调用只刷新文案，不叠第二层。 */
-    private fun showFreezeLayer(shot: Bitmap?,tip: String,loadingDelayMs: Long=0L) {
+    private fun showFreezeLayer(shot: Bitmap?,tip: String,loadingDelayMs: Long=0L,heading: String?=null) {
+        // 过渡层一挂上就把声音压住，撒层时（releaseFreeze）再还原。
+        // 放在这里而不是各个调用点：换集（自动续播）、换剧（自由刷剧整页重建）、手动换集
+        // 三条路径都会挂这一层，少挂一处就又是「声音先到、画面还在上一集最后一帧」。
+        muteUntilFirstFrame()
+        // 过渡层盖在 HUD 之上会把它压成半透明（自由刷剧点上一集时最明显），直接收掉
+        if(::controls.isInitialized && ::hud.isInitialized) hidePlaybackOverlay()
         freezeLayer?.let { layer ->
             freezeTip?.text=tip
+            if(heading!=null) freezeHeading?.text=heading
             if(shot!=null) (layer.getChildAt(0) as? ImageView)?.let { it.setImageBitmap(shot); it.visibility=View.VISIBLE }
             return
         }
@@ -4795,7 +5014,7 @@ class MainActivity: Activity() {
         // 上一个过渡层还在淡出（连按换集）：立刻收掉，否则两层半透明叠着会发灰
         freezeFading?.let { old ->
             old.animate().cancel()
-            if(old.parent===shell) shell.removeView(old)
+            if(old.parent===overlay) overlay.removeView(old)
             if(freezeFading===old) freezeFading=null
         }
         // 层本身透明：没图时露出的是暂停后的定格画面，有图时 FIT_CENTER 两侧露出的也是
@@ -4809,28 +5028,62 @@ class MainActivity: Activity() {
             visibility=if(shot!=null) View.VISIBLE else View.GONE
             if(shot!=null) setImageBitmap(shot)
         },FrameLayout.LayoutParams(-1,-1))
-        val box=column().apply { gravity=Gravity.CENTER_HORIZONTAL; alpha=if(delayIn>0) 0f else 1f }
-        box.addView(ProgressBar(this,null,android.R.attr.progressBarStyle).apply {
-            indeterminateTintList=android.content.res.ColorStateList.valueOf(accent)
-        },LinearLayout.LayoutParams(dp(38),dp(38)).apply { gravity=Gravity.CENTER_HORIZONTAL })
-        val label=text(tip,16f,Color.argb(240,255,255,255)).apply {
-            setPadding(0,dp(10),0,0); gravity=Gravity.CENTER; maxLines=1
-            // 不垫任何底色/压暗：压暗会改变画面亮度（用户 2026-11-20），靠阴影保证白字可读
-            setShadowLayer(dp(4).toFloat(),0f,dp(1).toFloat(),Color.argb(210,0,0,0))
+        // 带剧名时复用详情页那个块本身（同一份构造），尺寸/间距完全一致；
+        // 换集那种不带剧名的仍用原来的小圈 + 一行小字。
+        val box: LinearLayout
+        val label: TextView
+        if(heading!=null) {
+            val (built,title,status)=loadingBlockView(heading)
+            box=built; freezeHeading=title; label=status
+            label.text=tip
+            box.alpha=if(delayIn>0) 0f else 1f
+        } else {
+            box=column().apply { gravity=Gravity.CENTER_HORIZONTAL; alpha=if(delayIn>0) 0f else 1f }
+            box.addView(ProgressBar(this,null,android.R.attr.progressBarStyle).apply {
+                indeterminateTintList=android.content.res.ColorStateList.valueOf(accent)
+            },LinearLayout.LayoutParams(dp(38),dp(38)).apply { gravity=Gravity.CENTER_HORIZONTAL })
+            label=text(tip,16f,Color.argb(240,255,255,255)).apply {
+                setPadding(0,dp(10),0,0); gravity=Gravity.CENTER; maxLines=1
+                setShadowLayer(dp(4).toFloat(),0f,dp(1).toFloat(),Color.argb(210,0,0,0))
+            }
+            box.addView(label,LinearLayout.LayoutParams(-2,-2).apply { gravity=Gravity.CENTER_HORIZONTAL })
         }
-        box.addView(label,LinearLayout.LayoutParams(-2,-2).apply { gravity=Gravity.CENTER_HORIZONTAL })
         layer.addView(box,FrameLayout.LayoutParams(-2,-2,Gravity.CENTER))
+        // 与详情页 loadingBlock 对位：整块挪到同一个屏幕高度（取最近一次详情页加载块的中心）
+        layer.post {
+            if(heading!=null && loadingBlockCenterY>0f && layer.isAttachedToWindow) {
+                val loc=IntArray(2); layer.getLocationOnScreen(loc)
+                box.translationY=(loadingBlockCenterY-(loc[1]+layer.height/2f)).coerceIn(-dp(160).toFloat(),dp(160).toFloat())
+            }
+        }
         // 用 postDelayed 而不是 animate().setStartDelay()：500ms 内就切完时能直接撤掉，
         // 转圈和文字从头到尾不会出现一帧，用户只看到「上一帧 → 新画面」。
+        freezeDotsJob?.let { main.removeCallbacks(it) }; freezeDotsJob=null
+        if(heading!=null) {
+            val base=tip
+            var dots=0
+            val job=object: Runnable {
+                override fun run() {
+                    if(freezeLayer!==layer) return
+                    dots=(dots+1)%4
+                    label.text=base+"·".repeat(dots)
+                    main.postDelayed(this,420L)
+                }
+            }
+            freezeDotsJob=job; main.postDelayed(job,420L)
+        }
         freezeLoadingJob?.let { main.removeCallbacks(it) }; freezeLoadingJob=null
+        // 不再做整块呼吸：换页时相位重来会被看成「闪一下」（2026-12-05 录屏逐帧确认）。
+        // 转圈本身就在动，静态文字更稳。
+        box.alpha=1f
         if(delayIn>0L) {
             val job=Runnable { if(freezeLayer===layer) box.animate().alpha(1f).setDuration(140).start() }
             freezeLoadingJob=job; main.postDelayed(job,delayIn)
         }
-        shell.addView(layer,FrameLayout.LayoutParams(-1,-1))
+        overlay.addView(layer,FrameLayout.LayoutParams(-1,-1))
         freezeLayer=layer; freezeTip=label
         freezeShownAt=android.os.SystemClock.elapsedRealtime()
-        android.util.Log.w("HongguoTV","Freeze show tip=$tip shot=${shot!=null} shellKids=${shell.childCount}")
+        android.util.Log.w("HongguoTV","Freeze show tip=$tip shot=${shot!=null}")
         // 兜底：片源彻底失败时错误面板会被这层盖住，15 秒必须自己撤。
         // 静默层（自动连播，提前 1.3 秒挂）万一没等到切换（用户暂停/关连播），3 秒就撤，别定格太久。
         freezeFade?.let { main.removeCallbacks(it) }
@@ -4842,14 +5095,19 @@ class MainActivity: Activity() {
      *  这不增加等待——用户在这一刻已经能看到新内容，只是旧帧还叠着半透明的一层；
      *  真要离开播放页（回首页、露错误面板）时必须传 false，否则旧帧会盖住下一页。 */
     private fun releaseFreeze(fade: Boolean=false) {
+        // 过渡层要撤了：把为它压住的音量还回去（自动续播时压过，手动换集时是空操作）
+        restoreTransitionVolume()
         // issue #43：首帧回调排了 100ms 的延迟淡出，这里主动撤层（退出播放页/错误面板/切集）
         // 时一并取消，否则 100ms 后它会重新走一遍淡出。淡出路径里自己清空了字段，取消不到自身。
         cancelFreezeFirstFrameFade()
+        freezeDotsJob?.let { main.removeCallbacks(it) }; freezeDotsJob=null
+        freezePulse?.cancel(); freezePulse=null
         freezeFade?.let { main.removeCallbacks(it); }; freezeFade=null
         // 500ms 内切完时这个任务还没到点，撤掉就等于 loading 从未出现过
         freezeLoadingJob?.let { main.removeCallbacks(it) }; freezeLoadingJob=null
         val layer=freezeLayer ?: return
-        freezeLayer=null; freezeTip=null
+        freezeLayer=null; freezeTip=null; freezeHeading=null
+        if(hudPendingWhileFreeze && screen=="player") { hudPendingWhileFreeze=false; showHud() } else hudPendingWhileFreeze=false
         // 过渡层撤掉后恢复 ExoPlayer 自带缓冲圈（showFreezeLayer 里为防双圈临时关掉）
         playerView?.setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
         val alive=android.os.SystemClock.elapsedRealtime()-freezeShownAt
@@ -4857,16 +5115,16 @@ class MainActivity: Activity() {
         // 上一层还在淡出（连按换集）：立刻收掉，别让两层的半透明叠在一起发灰
         freezeFading?.let { old ->
             old.animate().cancel()
-            if(old.parent===shell) shell.removeView(old)
+            if(old.parent===overlay) overlay.removeView(old)
             if(freezeFading===old) freezeFading=null
         }
-        if(!fade || !layer.isAttachedToWindow || alive<120) { shell.removeView(layer); return }
+        if(!fade || !layer.isAttachedToWindow || alive<120) { overlay.removeView(layer); return }
         freezeFading=layer
         layer.animate().setDuration(FREEZE_FADE_MS).setInterpolator(android.view.animation.DecelerateInterpolator())
             .alpha(0f)
             .withEndAction {
                 if(freezeFading===layer) freezeFading=null
-                if(layer.parent===shell) shell.removeView(layer)
+                if(layer.parent===overlay) overlay.removeView(layer)
             }
             .start()
     }
@@ -4899,6 +5157,8 @@ class MainActivity: Activity() {
 
     private fun playEpisode(index: Int,position: Long=0,autoplay: Boolean=true,recovering: Boolean=false,transition: Boolean=false,preservePlayer: Boolean=false) {
         val data=detail ?: return
+        // 换集了：上一集的片尾预抓帧作废（issue #47），否则可能拿旧帧去盖新集
+        releaseOutroShot()
         // 播放页里换集要重建播放器：先冻住当前这一帧再切，等新一集首帧渲染出来才撤
         //（用户 2026-11-19：不要「黑屏 + loading」）。transition 表示这次进来是「冻完后的重入」，
         // 靠参数而不是成员标志——抓帧是异步的，成员标志在回调返回前就复位了，会无限自冻。
@@ -4907,6 +5167,17 @@ class MainActivity: Activity() {
                 playEpisode(index,position,autoplay,recovering,transition=true)
             }
             return
+        }
+        // 冷启动进播放页（从首页/详情进来）没有「上一帧」可冻，首帧要等取址 + prepare，
+        // 这段时间以前是纯黑。用当前页背景图当底 + 转圈先盖住，首帧渲染后走统一的 100ms 淡出
+        // （2026-12-04 用户要求：让加载动画覆盖黑屏）。
+        // 注意：这里 playerView 可能还没创建（冷启动会先 releasePlayer 再重建），不能用它做条件
+        if(!transition && !recovering && screen!="player") {
+            showFreezeLayer(backdropBitmap,L10n.tr("正在加载剧集"),0L,data.series.title)
+            // 上一页的控制条会透过半透明过渡层显出来，进播放页先收掉。
+            // 冷启动时播放器页控件可能还没构建（这里会比 showPlayer 早），必须先判初始化，
+            // 否则 hidePlaybackOverlay 里的 lateinit controls 会炸（2026-12-04 实踩）。
+            if(::controls.isInitialized && ::hud.isInitialized) hidePlaybackOverlay()
         }
         if(transition) transitionFrom=android.os.SystemClock.elapsedRealtime()
         updater.interrupt(); cancelWarm(); cancelSkipUnplayable()
@@ -5206,6 +5477,8 @@ class MainActivity: Activity() {
                     syncMediaSession()
                     if(state==Player.STATE_ENDED) {
                         saveProgress(true)
+                        // issue #47：播完把进度条/控制条收掉，别让它一直压在画面上了
+                        hidePlaybackOverlay()
                         // 自由刷剧节奏（用户 2026-11-18）：默认本剧连播（一集播完接下一集）；
                         // 「自由刷剧自动下滑」开着才一集播完就换新剧；按过 ←/→ 手动换集的剧始终连播。
                         if(recommendMode) {
@@ -5233,6 +5506,17 @@ class MainActivity: Activity() {
                     if(!active() || (reason!=Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && reason!=Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)) return
                     val nextId=mediaItem?.mediaId ?: return
                     if(queuedNextId.isEmpty() || nextId!=queuedNextId) return
+                    // issue #47：播完自动续播这条路径没有 freezeFrame 的机会，用片尾预抓的那一帧
+                    // 在切换的同一回调里立刻盖上，等新集首帧渲染完再由统一的 100ms 延迟淡出收掉。
+                    val shot=outroShot.takeIf { reason==Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && outroShotEpisode==episodeIndex }
+                    if(shot!=null) {
+                        outroShot=null; outroShotEpisode=-1
+                        // 声音由 showFreezeLayer 统一压住（见那里的注释），这里只负责挂层
+                        showFreezeLayer(shot,loadingTip,FREEZE_LOADING_DELAY_AUTO)
+                    }
+                    // reason 1=AUTO（播完播放器自己推进，尾巴已完整播放）、2=SEEK（用户按键切集）。
+                    // issue #47 修复后这里应只有 1；出现 2 说明又走了提前切集。
+                    android.util.Log.i("HongguoTV","AutoNext reason=$reason from=${queuedFromIndex+1} shotUsed=${shot!=null}")
                     val fromIndex=queuedFromIndex; val fromDuration=queuedFromDuration
                     if(fromIndex in data.episodes.indices) {
                         library.save(WatchProgress(data.series,data.episodes[fromIndex],fromIndex,fromDuration,fromDuration,true,System.currentTimeMillis()))
@@ -5317,6 +5601,9 @@ class MainActivity: Activity() {
             }
             android.util.Log.w("HongguoTV","Playback timing episode=${episodeIndex+1} toPrepare=${android.os.SystemClock.elapsedRealtime()-playbackStarted}ms attached=$queueAttach")
             if(!queueAttach || p.playbackState==Player.STATE_IDLE || p.playbackState==Player.STATE_ENDED) p.prepare()
+            // 换剧会整页重建播放器：新实例的音量是默认值，过渡层如果还盖着就必须重新压住，
+            // 否则又是一句「新剧声音先出来、画面还是上一部」。首帧后 releaseFreeze 统一还原。
+            if(freezeLayer!=null) muteUntilFirstFrame()
             p.playWhenReady=foreground && requestedAutoplay && !pausedForLifecycle && episodePanel==null
             if(introSkip>0 && position<=0) Toast.makeText(this@MainActivity, L10n.tr("已跳过片头 ${skipMark!!.introSeconds} 秒"),Toast.LENGTH_SHORT).show()
         }, { problem -> playerFailure(problem) })
@@ -5412,7 +5699,17 @@ class MainActivity: Activity() {
         // 原来那个窗口等于永远不预取，日志里 preloaded 全是 false）。现在起播稳定 3 秒就开始备下一集，
         // 用户随时按 →/↓ 都能直接接手已经建好连接、解好头部的流。
         val id=data.episodes[episodeIndex+1]; val quality=startQuality(); val key="$id:$quality"
-        if(preparedNext.isFresh(key)) { handOffPrefetched(key,id,quality); return }
+        // 2026-12-04 实测：把下一集 addMediaSource 预挂进队列后，让 ExoPlayer 自己推进过来，
+        // 会有近一半的集整集不出画面（首帧要等到本集播完），音频却正常。改成「只预热、不进队列」，
+        // 播完由 STATE_ENDED 走完整换集（与手动换集同一条已验证可用的路）。
+        if(preparedNext.isFresh(key)) {
+            // 每集只记一次：tick 每秒都会走到这里，重复打日志会刷屏
+            if(prefetchHoldLogged!=key) {
+                prefetchHoldLogged=key
+                android.util.Log.i("HongguoTV","Prefetch ready(key) episode=${episodeIndex+2} 不预挂，等播完再切")
+            }
+            return
+        }
         if(prefetchJob?.isDone==false) return
         val now=android.os.SystemClock.elapsedRealtime()
         // 缓冲余量门槛从 5 秒提高到 10 秒：提前预取会拉走一块带宽，慢网上别把当前集的口粮抢走。
@@ -5440,8 +5737,8 @@ class MainActivity: Activity() {
                     // 真的到片尾要续播时，handOffPrefetched 再补 warm。
                 }
                 if(preparedNext.complete(ticket,key,prepared)) {
-                    android.util.Log.i("HongguoTV","Prefetch ready episode=${episodeIndex+2} waited=${android.os.SystemClock.elapsedRealtime()-prefetchAttemptAt}ms")
-                    main.post { handOffPrefetched(key,id,quality) }
+                    // 只完成网络预热，不进播放队列：真正切集放到本集播完（STATE_ENDED）时做
+                    android.util.Log.i("HongguoTV","Prefetch ready episode=${episodeIndex+2} waited=${android.os.SystemClock.elapsedRealtime()-prefetchAttemptAt}ms（不预挂）")
                 } else runCatching { prepared?.close() }   // 挂载失败：prepared 无人接手，就地回收
             } catch(_: Exception) { runCatching { prepared?.close() } }
         }
@@ -5935,6 +6232,13 @@ class MainActivity: Activity() {
 
     private fun showHud() {
         if(screen!="player") return
+        // 过渡层（冻结帧/进播放加载）盖着时不能显示 HUD：换集/换剧的后续流程会调 showHud，
+        // 一显示就变成「冻帧压着半透明控制条」（2026-12-05 用户截图为证）。撤层后再补显示。
+        if(freezeLayer!=null) {
+            hudPendingWhileFreeze=true
+            hud.visibility=View.GONE; controls.visibility=View.GONE
+            return
+        }
         refreshPointerUi()
         hud.visibility=View.VISIBLE; updatePlaybackText(); main.removeCallbacks(hideHud)
         updatePointerLayer()
@@ -6338,10 +6642,12 @@ class MainActivity: Activity() {
         if(ffActive || !playbackReady || p.duration<=0) return
         ffActive=true; ffSpeedBefore=p.playbackParameters.speed
         p.setPlaybackSpeed(extras.longPressSpeed); showHud(); updatePlaybackText()
+        android.util.Log.i("HongguoTV","FastForward start speed=${extras.longPressSpeed} feed=${recommendMode} episode=${episodeIndex+1}")
     }
     private fun stopFastForward() {
         if(!ffActive) return
         ffActive=false; player?.setPlaybackSpeed(ffSpeedBefore)
+        android.util.Log.i("HongguoTV","FastForward stop speed=${ffSpeedBefore}")
         updatePlaybackText(); showHud()
     }
     private fun showPanel() {
@@ -6458,10 +6764,79 @@ class MainActivity: Activity() {
     private fun continueToNextSeason(): Boolean {
         val data=detail ?: return false
         if(!library.autoNext || !library.autoSeason || episodeIndex<data.episodes.lastIndex) return false
-        val next=data.nextSeason ?: return false
+        data.nextSeason?.let { jumpToSeason(it); return true }
+        // 官方系列剧接口（planSeries / show_type=547，10 分钟缓存）优先：按官方顺序取下一部。
+        // 三级兜底：官方接口 → 标题季号 → 同名任意另一季；接口 3 秒不回也不干等。
+        if(!seasonEnrichTried) {
+            seasonEnrichTried=true
+            seasonCheckPending=true
+            var decided=false
+            fun decide(next: Series?, source: String) {
+                if(decided) return
+                decided=true; seasonCheckPending=false
+                if(next!=null) {
+                    android.util.Log.i("HongguoTV","Season next[$source] ${data.series.title} -> ${next.title}")
+                    jumpToSeason(next)
+                } else finishSeriesEnd()
+            }
+            val timeout=Runnable { decide(nextSeasonByTitle(data) ?: looseNextSeason(data),"timeout") }
+            main.postDelayed(timeout,3000L)
+            work({ repository.planSeries(data.series.id) }, { list ->
+                main.removeCallbacks(timeout)
+                val idx=list.indexOfFirst { it.id==data.series.id }
+                val official=if(idx>=0) list.getOrNull(idx+1) else null
+                decide(official ?: nextSeasonByTitle(data) ?: looseNextSeason(data),if(official!=null) "official" else "fallback")
+            }, {
+                main.removeCallbacks(timeout)
+                decide(nextSeasonByTitle(data) ?: looseNextSeason(data),"failed")
+            })
+            return true
+        }
+        (nextSeasonByTitle(data) ?: looseNextSeason(data))?.let { jumpToSeason(it); return true }
+        return false
+    }
+    /** 最宽松兜底：同名季里只要基础名一致、且不是自己，就当下一季（接口全挂时也不至于停在原地）。 */
+    private fun looseNextSeason(data: Detail): Series? {
+        val base=baseTitleOf(data.series.title); if(base.isEmpty()) return null
+        return data.sameName.firstOrNull { it.id!=data.series.id && baseTitleOf(it.title)==base }
+    }
+    /** 跳下一季：统一 Toast + 详情续播入口。 */
+    private fun jumpToSeason(next: Series) {
         Toast.makeText(this@MainActivity, L10n.tr("即将播放《${next.title}》"),Toast.LENGTH_SHORT).show()
         openDetail(next,resume=true,autoplay=true)
-        return true
+    }
+    /** 整剧播完收尾：暂停、打「已看完」标记、弹结束面板。 */
+    private fun finishSeriesEnd() {
+        requestedAutoplay=false; player?.pause()
+        detail?.let { if(WatchCompletion.finished(episodeIndex,it.episodes.size)) markSeriesWatched(it.series) }
+        showEndedPanel()
+    }
+    /** 季名归一：去掉「第N季/部」「Season N」「N季」（N 可为中文数字），再去标点空白。 */
+    private fun baseTitleOf(t: String)=t
+        .replace(Regex("(?:第)?[0-9零〇一二三四五六七八九十百千]+\\s*(?:季|部)"),"")
+        .replace(Regex("(?i)season\\s*\\d+"),"")
+        .replace(Regex("\\s+"),"")
+        .trim('：',':','-','·',' ','（','）','(',')')
+    /** 季号：「第一季」=1、「一季」=1、「2季」=2，认不出返回 1（单季剧）。 */
+    private fun seasonNoOf(t: String): Int {
+        val m=Regex("(?:第)?([0-9零〇一二三四五六七八九十百千]+)\\s*(?:季|部)").find(t) ?: return 1
+        val raw=m.groupValues[1]
+        raw.toIntOrNull()?.let { return it }
+        val digits=mapOf('一' to 1,'二' to 2,'三' to 3,'四' to 4,'五' to 5,'六' to 6,'七' to 7,'八' to 8,'九' to 9,'零' to 0,'〇' to 0)
+        val ten=raw.indexOf('十')
+        if(ten<0) return raw.singleOrNull()?.let { digits[it] } ?: 1
+        val high=if(ten==0) 1 else digits[raw.first()] ?: 1
+        val low=if(ten==raw.lastIndex) 0 else digits[raw.last()] ?: 0
+        return high*10+low
+    }
+    /** 下一季兜底：同名、基础名一致、季号大于当前的那一部里取最小。 */
+    private fun nextSeasonByTitle(data: Detail): Series? {
+        val base=baseTitleOf(data.series.title); if(base.isEmpty()) return null
+        val cur=seasonNoOf(data.series.title)
+        return data.sameName.filter { it.id!=data.series.id && baseTitleOf(it.title)==base }
+            .map { it to seasonNoOf(it.title) }
+            .filter { it.second>cur }
+            .minByOrNull { it.second }?.first
     }
     /** 整剧播完自动标记：不重复提示，也不删历史——「我的 - 观看历史」要留着这一条。 */
     private fun markSeriesWatched(series: Series) {
@@ -6882,6 +7257,9 @@ class MainActivity: Activity() {
         teardownVc2()
         main.removeCallbacks(menuLongRunnable); menuLongFired=false
         ffActive=false; outroSkipSeconds=0; outroTriggered=false
+        releaseOutroShot()
+        // 退出播放页：如果还压着过渡音量，先把状态清掉，别让下一次播放继承静音
+        restoreTransitionVolume()
         val wasForeground=foreground; foreground=false
         val oldPanel=episodePanel; episodePanel=null; oldPanel?.dismiss(); foreground=wasForeground
         speedDialog?.dismiss(); speedDialog=null
@@ -7994,6 +8372,29 @@ class MainActivity: Activity() {
     private fun refreshScreenOn() {
         if(remoteHolding || thirdWantsScreenOn || playerScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /** 自动同步到云端的间隔（2026-12-04）：10 分钟。只在列表页空闲且本机记录有变化时才真的上传。 */
+    private val CLOUD_AUTO_SYNC_INTERVAL_MS=10*60_000L
+    /** 上次真正发起自动同步的时刻（elapsedRealtime）。打开开关时重置，避免立刻触发。 */
+    private var lastAutoSyncAt=0L
+    private val autoCloudSyncRunnable=object: Runnable {
+        override fun run() {
+            if(!foreground || isDestroyed) return
+            val now=android.os.SystemClock.elapsedRealtime()
+            // 播放中不传：上传会抢带宽、也可能和新集取址撞车；播放器/弹窗关掉后下一轮再补
+            if(library.isLoaded && library.autoCloudSync && accountManager.signedIn
+                && screen!="player" && !tvTools.showing && !accountManager.isBusy
+                && now-lastAutoSyncAt>=CLOUD_AUTO_SYNC_INTERVAL_MS) {
+                if(accountManager.autoSync()) lastAutoSyncAt=now
+            }
+            main.postDelayed(this,60_000L)
+        }
+    }
+    /** 前台的自动同步心跳：一分钟检查一次，是否真同步由间隔与「有没有变化」决定。 */
+    private fun startAutoCloudSync() {
+        main.removeCallbacks(autoCloudSyncRunnable)
+        main.postDelayed(autoCloudSyncRunnable,60_000L)
     }
 
     /** 三方播放器不再自己开关这个 flag，统一交给 [refreshScreenOn]。 */
@@ -9416,6 +9817,7 @@ class MainActivity: Activity() {
         updater.resume()
         autoStartRemote()
         startXiaoAi()
+        startAutoCloudSync()
         // 从「安装未知应用」授权页返回：同一个包继续安装，不用重新扫码
         pendingQuickApk?.let { apk -> if(Build.VERSION.SDK_INT<26 || packageManager.canRequestPackageInstalls()) { pendingQuickApk=null; installQuickApk(apk) } }
         if(library.isLoaded) {
