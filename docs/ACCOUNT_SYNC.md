@@ -18,6 +18,7 @@
 - 网页短信通道（`/passport/web/send_code/`）实测返回 error 1105 强制滑块验证，滑块轨迹 WASM 加密，**不尝试绕过风控**；触发时 UI 明确降级提示改用扫码登录。
 - 手机号登录已于 2026-11-10 用户真机验收通过（收码换会话全流程可用）。
 - 境外号（非 +86）走官方 App v1.2.4 的 mode4 签名（标准 RC4 Gorgon、无 Medusa、号码按地区分组 + XOR5 混淆）；大陆号签名路径逐字节不变。签名经官方逆向向量钉死，**境外号端到端收码尚未真机验证**，平台仍可能因地区/风控拒绝，扫码登录是兜底。
+- 境外号请求形态于 2026-12-01 对齐 `aston314/hongguo-tv`（他家台湾号能通）：此前境外分支只挂签名头，缺 UA / `Accept` / `Sdk-Version` / `Passport-Sdk-Version=5051452` / `X-SS-DP` / `X-Tt-Store-Region` / `Lc=101` / `X-Vc-Bdturing-Sdk-Version`，form 缺 `account_sdk_source` / `passport_support_flow`，query 用固定公开样本且不带设备身份——平台对这套形态一律回**错误码 7「访问太频繁」**（笼统风控拒绝，假号也回 7，与号码频控无关）。现在境外分支：先用 `PassportClient.registerDevice()` 注册登录平面设备（身份存 `passport_device` 偏好，退出登录不清、不进备份），把 `device_id`/`iid`/`cdid`/`openudid` 放进 query（`PassportClient.deviceQuery`，与 `registerDevice` 共用同一份 20 项字段），body 只放表单且按字典序编码，请求带全量 passport 头与注册下发的 Cookie。**实测同一假台湾号的返回从 7 变成 1105（官方滑块验证）**，说明形态已被受理，剩余是风控层面的滑块门槛，真号能否直发需境外用户验证。**大陆分支（`PhoneLogin.call`）代码未动**：仍用固定公开样本、不带设备身份，避免被判 2046。
 
 ## 背景：2026-09-22 接入调查（当时未实现）
 
