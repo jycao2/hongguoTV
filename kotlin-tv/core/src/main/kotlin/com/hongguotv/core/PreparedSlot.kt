@@ -21,5 +21,7 @@ class PreparedSlot<T: Closeable>(private val clock: ()->Long,private val ttl: Lo
         return result
     }
     @Synchronized fun isFresh(next: String): Boolean = value!=null && key==next && clock()-readyAt in 0..ttl
+    /** 只读看一眼（不转移所有权）：片尾想提前 warm 预读时用。 */
+    @Synchronized fun peek(next: String): T? = value?.takeIf { key==next && clock()-readyAt in 0..ttl }
     @Synchronized fun clear() { revision++; value?.close(); value=null; key="" }
 }
