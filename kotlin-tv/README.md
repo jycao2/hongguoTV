@@ -11,6 +11,11 @@
 - 手机遥控端：[hongguoTV-remote](https://github.com/jycao2/hongguoTV-remote)（扫码录入并管理电视入口；遥控页面与按键逻辑内置在本 APK）
 - 问题反馈与功能建议：请到 [hongguoTV-updates issues](https://github.com/jycao2/hongguoTV-updates/issues) 提交（该仓库同时承载版本更新与下载）
 
+## 0.37.3 新增与修复
+
+- **系列剧连播修复**：看完某一季最后一集不再「跳回前一季」。此前按官方系列接口返回顺序取「下一部」，而该列表是从新到旧排的，`idx+1` 实际取到了前一季；现改为按季号取「严格大于当前、且最小」的一档，季名写成「…一季 / …二季」也能识别，解析不出季号时不再默认成第一季。
+- **换集提速**：换集出画面从约 3.5 秒降到 1.2~1.6 秒（电视实测）。片尾 20 秒内对已预取的下一集补 warm 预读，换集时首帧不必等数据；本集自然播完时不再压一层「正在载入中」遮罩。
+
 ## 0.37.2 新增与修复
 
 - **海外手机号登录**：发码请求形态与官方客户端对齐，此前一律报「访问太频繁（7）」的问题已解决。
@@ -513,7 +518,7 @@ keyPassword=your-password
 
 ```sh
 ./scripts/build-kotlin.sh
-# 输出：outputs/hongguotv-kotlin-0.37.2-android8.apk（单包，minSdk 21，Android 5.0+ 通用；文件名不带 +构建号）
+# 输出：outputs/hongguotv-kotlin-0.37.3-android8.apk（单包，minSdk 21，Android 5.0+ 通用；文件名不带 +构建号）
 # 文件名沿用 -android8.apk 只为兼容既有下载链接与客户端解析，它同时支持 Android 5-7。
 ```
 
