@@ -395,6 +395,8 @@ class MainActivity: Activity() {
     private var detailEnrichAt=0L
     /** 正在等「同名季」回来做连播判断：补齐完成后必须回来重新判一次，不能只挂着不管。 */
     private var seasonCheckPending=false
+    /** 已经为哪一集的预取做过 warm，避免每秒重复触发。 */
+    private var prefetchedWarmKey=""
     /** 本集已经为连播判断补过一次详情，避免反复请求形成死循环。 */
     private var seasonEnrichTried=false
     /** 起播 6 秒后补齐详情页才用得到的数据：避开 3 秒的下一集预取，不和取址抢连接。 */
@@ -695,6 +697,24 @@ class MainActivity: Activity() {
                 // 片尾前 30 秒把「同名季」补齐：轻量详情只带剧集列表，系列剧连播要靠这个字段
                 player?.let { pl ->
                     if(detail?.sameName?.isEmpty()==true && pl.duration>0 && pl.duration-pl.currentPosition in 1..30_000L) detailEnrichJob.run()
+                }
+                // 片尾 20 秒内给「已预取的下一集」补一次预读（warm）：预取阶段只解析头部+首块，
+                // 换集时首帧还要等数据，就是用户感觉到的「卡一下/卡几秒」（issue #52/#53）。
+                player?.let { pl ->
+                    val d=detail
+                    if(d!=null && pl.duration>0 && pl.duration-pl.currentPosition in 1..20_000L && d.episodes.isNotEmpty() && episodeIndex<d.episodes.lastIndex) {
+                        val nextKey="${d.episodes[episodeIndex+1]}:${startQuality()}"
+                        if(prefetchedWarmKey!=nextKey) {
+                            preparedNext.peek(nextKey)?.let { remote ->
+                                prefetchedWarmKey=nextKey
+                                prefetchWorker.submit {
+                                    val t0=android.os.SystemClock.elapsedRealtime()
+                                    runCatching { remote.warm() }
+                                    android.util.Log.i("HongguoTV","Prefetch warm episode=${episodeIndex+2} took=${android.os.SystemClock.elapsedRealtime()-t0}ms")
+                                }
+                            }
+                        }
+                    }
                 }
                 val p=player; val data=detail
                 if(p!=null && data!=null && playbackReady && !playError && outroSkipSeconds>0 && !outroTriggered && p.isPlaying) {
@@ -5162,7 +5182,10 @@ class MainActivity: Activity() {
         // 播放页里换集要重建播放器：先冻住当前这一帧再切，等新一集首帧渲染出来才撤
         //（用户 2026-11-19：不要「黑屏 + loading」）。transition 表示这次进来是「冻完后的重入」，
         // 靠参数而不是成员标志——抓帧是异步的，成员标志在回调返回前就复位了，会无限自冻。
-        if(!transition && !recovering && screen=="player" && player!=null && playerView!=null) {
+        // 本集已经自然播完（STATE_ENDED）时画面本来就停在最后一帧，再压一层「正在载入中」
+        // 只是白等 0.5~1 秒，用户感觉到的就是「每切一集卡一下」（issue #52/#53）。
+        val endedAlready=player?.playbackState==androidx.media3.common.Player.STATE_ENDED
+        if(!transition && !recovering && screen=="player" && player!=null && playerView!=null && !endedAlready) {
             freezeFrame(loadingTip) {
                 playEpisode(index,position,autoplay,recovering,transition=true)
             }
@@ -6765,11 +6788,11 @@ class MainActivity: Activity() {
         val data=detail ?: return false
         if(!library.autoNext || !library.autoSeason || episodeIndex<data.episodes.lastIndex) return false
         data.nextSeason?.let { jumpToSeason(it); return true }
-        // 官方系列剧接口（planSeries / show_type=547，10 分钟缓存）优先：按官方顺序取下一部。
-        // 三级兜底：官方接口 → 标题季号 → 同名任意另一季；接口 3 秒不回也不干等。
+        // 官方系列剧接口（planSeries / show_type=547，10 分钟缓存）拿回来的列表当候选，
+        // 但**只按季号选，不按列表顺序**：官方列表是从新到旧排的，按 idx+1 取会跳到「前一季」
+        // （issue #53 实测：看完最新一季最后一集被切回上一季）。
         if(!seasonEnrichTried) {
-            seasonEnrichTried=true
-            seasonCheckPending=true
+            seasonEnrichTried=true; seasonCheckPending=true
             var decided=false
             fun decide(next: Series?, source: String) {
                 if(decided) return
@@ -6779,26 +6802,33 @@ class MainActivity: Activity() {
                     jumpToSeason(next)
                 } else finishSeriesEnd()
             }
-            val timeout=Runnable { decide(nextSeasonByTitle(data) ?: looseNextSeason(data),"timeout") }
+            val timeout=Runnable { decide(nextSeasonByNumber(data,data.sameName),"timeout") }
             main.postDelayed(timeout,3000L)
             work({ repository.planSeries(data.series.id) }, { list ->
                 main.removeCallbacks(timeout)
-                val idx=list.indexOfFirst { it.id==data.series.id }
-                val official=if(idx>=0) list.getOrNull(idx+1) else null
-                decide(official ?: nextSeasonByTitle(data) ?: looseNextSeason(data),if(official!=null) "official" else "fallback")
+                decide(nextSeasonByNumber(data,list),"official")
             }, {
                 main.removeCallbacks(timeout)
-                decide(nextSeasonByTitle(data) ?: looseNextSeason(data),"failed")
+                decide(nextSeasonByNumber(data,data.sameName),"failed")
             })
             return true
         }
-        (nextSeasonByTitle(data) ?: looseNextSeason(data))?.let { jumpToSeason(it); return true }
+        nextSeasonByNumber(data,data.sameName)?.let { jumpToSeason(it); return true }
         return false
     }
-    /** 最宽松兜底：同名季里只要基础名一致、且不是自己，就当下一季（接口全挂时也不至于停在原地）。 */
-    private fun looseNextSeason(data: Detail): Series? {
+    /** 按季号选下一季：基础名一致、季号严格大于当前、取其中最小的一档。
+     *  [extra] 是官方系列接口给的候选（顺序不可信，只当候选集合用）。 */
+    private fun nextSeasonByNumber(data: Detail, extra: List<Series>): Series? {
         val base=baseTitleOf(data.series.title); if(base.isEmpty()) return null
-        return data.sameName.firstOrNull { it.id!=data.series.id && baseTitleOf(it.title)==base }
+        val cur=seasonNoOf(data.series.title)
+        val pool=(data.sameName+extra).distinctBy { it.id }
+            .filter { it.id!=data.series.id && baseTitleOf(it.title)==base }
+            .map { it to seasonNoOf(it.title) }
+        return pool.filter { it.second>cur && it.second!=Int.MAX_VALUE }
+            .minByOrNull { it.second }?.first
+            // 季名解析不出的续作（没有任何「X季」字样）：只在「没有任何更大季号」时才用它兜底，
+            // 且必须不是当前这一部，避免跳回同一季或前一季
+            ?: pool.firstOrNull { it.second==Int.MAX_VALUE }?.first
     }
     /** 跳下一季：统一 Toast + 详情续播入口。 */
     private fun jumpToSeason(next: Series) {
@@ -6819,12 +6849,12 @@ class MainActivity: Activity() {
         .trim('：',':','-','·',' ','（','）','(',')')
     /** 季号：「第一季」=1、「一季」=1、「2季」=2，认不出返回 1（单季剧）。 */
     private fun seasonNoOf(t: String): Int {
-        val m=Regex("(?:第)?([0-9零〇一二三四五六七八九十百千]+)\\s*(?:季|部)").find(t) ?: return 1
+        val m=Regex("(?:第)?([0-9零〇一二三四五六七八九十百千]+)\\s*(?:季|部)").find(t) ?: return Int.MAX_VALUE
         val raw=m.groupValues[1]
         raw.toIntOrNull()?.let { return it }
         val digits=mapOf('一' to 1,'二' to 2,'三' to 3,'四' to 4,'五' to 5,'六' to 6,'七' to 7,'八' to 8,'九' to 9,'零' to 0,'〇' to 0)
         val ten=raw.indexOf('十')
-        if(ten<0) return raw.singleOrNull()?.let { digits[it] } ?: 1
+        if(ten<0) return raw.singleOrNull()?.let { digits[it] } ?: Int.MAX_VALUE
         val high=if(ten==0) 1 else digits[raw.first()] ?: 1
         val low=if(ten==raw.lastIndex) 0 else digits[raw.last()] ?: 0
         return high*10+low
