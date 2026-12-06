@@ -243,10 +243,16 @@ class AccountManager(private val context: Context, private val library: Library)
                         cloudHistory = rows.distinctBy { it.series.id }
                             .sortedByDescending { it.updatedAt }
                         historyLoaded = true
-                        status = L10n.trFmt("已读取 {0} 部云端观看记录", cloudHistory.size)
+                        status = L10n.trFmt("已读取 {0} 部云端观看记录", cloudRows().size)
+                        val fmt = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                        val top3 = cloudRows().take(3).joinToString(" | ") { r ->
+                            "${r.series.title}@ep${r.episodeIndex + 1}(${if (r.updatedAt > 0) fmt.format(java.util.Date(r.updatedAt)) else "0"})"
+                        }
+                        Log.i("HongguoTV", "Cloud history refreshed: ${client.lastHistorySummary} visible=${cloudRows().size} top3=[$top3]")
                         changed()
                     }
                     .onFailure { error ->
+                        Log.w("HongguoTV", "Cloud history refresh failed", error)
                         status = L10n.trFmt("云端历史读取失败：{0}", safeError(error))
                         changed()
                     }
@@ -255,8 +261,8 @@ class AccountManager(private val context: Context, private val library: Library)
         }
     }
 
-    /** 云端观看记录（只读）：按更新时间倒序，只保留有播放进度的。 */
-    fun cloudRows(): List<CloudProgress> = cloudHistory.filter { it.position > 0 }
+    /** 云端观看记录（只读）：按更新时间倒序。手机端浏览或刚看完一集时 current_play_time 可能为 0，不能仅按 position>0 过滤丢弃。 */
+    fun cloudRows(): List<CloudProgress> = cloudHistory.filter { it.position > 0 || it.episodeIndex > 0 || it.updatedAt > 0 }
 
     /** 云端收藏（只读展示）：按收藏时间倒序。 */
     fun cloudFavoriteRows(): List<CloudFavorite> = cloudFavorites
@@ -287,6 +293,7 @@ class AccountManager(private val context: Context, private val library: Library)
                         scheduleSeasonChecks(suspects)
                     }
                     .onFailure { error ->
+                        Log.w("HongguoTV", "Cloud favorites refresh failed", error)
                         status = L10n.trFmt("云端收藏读取失败：{0}", safeError(error))
                         changed()
                     }
@@ -515,7 +522,7 @@ class AccountManager(private val context: Context, private val library: Library)
                 if (!signedIn) {
                     if (index == 0) qrLogin(activity) else phoneLogin(activity)
                 } else when (index) {
-                    0 -> refreshHistory()
+                    0 -> refreshHistory { toast(status) }
                     1 -> syncLocalToCloud { pushed, skipped, failed ->
                         toast(
                             when {
@@ -566,9 +573,7 @@ class AccountManager(private val context: Context, private val library: Library)
             gravity = android.view.Gravity.END
             setPadding(0, dp(14), 0, 0)
         }
-        val dialog = android.app.AlertDialog.Builder(activity)
-            .setView(TvDialog.card(activity, content))
-            .create()
+        val dialog = TvDialog.dialog(activity, TvDialog.card(activity, content))
         if (backToAccount) {
             val back = TvDialog.capsuleButton(activity, "返回") {}
             buttons.addView(back, android.widget.LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(12) })
@@ -797,7 +802,7 @@ class AccountManager(private val context: Context, private val library: Library)
             gravity = android.view.Gravity.END
             setPadding(0, dp(14), 0, 0)
         }
-        val dialog = android.app.AlertDialog.Builder(activity).setView(TvDialog.card(activity, content)).create()
+        val dialog = TvDialog.dialog(activity, TvDialog.card(activity, content))
         val cancel = TvDialog.capsuleButton(activity, L10n.tr("返回")) { dialog.dismiss(); showLoginDialog(activity) }
         buttons.addView(cancel, android.widget.LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(12) })
         val go = TvDialog.capsuleButton(activity, L10n.tr("发送验证码")) {}
@@ -890,9 +895,7 @@ class AccountManager(private val context: Context, private val library: Library)
             gravity = android.view.Gravity.END
             setPadding(0, dp(14), 0, 0)
         }
-        val dialog = android.app.AlertDialog.Builder(activity)
-            .setView(TvDialog.card(activity, content))
-            .create()
+        val dialog = TvDialog.dialog(activity, TvDialog.card(activity, content))
         val cancel = TvDialog.capsuleButton(activity, "返回") { dialog.dismiss(); showLoginDialog(activity) }
         buttons.addView(cancel, android.widget.LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(12) })
         val go = TvDialog.capsuleButton(activity, if (numeric) "登录" else "发送验证码") {}

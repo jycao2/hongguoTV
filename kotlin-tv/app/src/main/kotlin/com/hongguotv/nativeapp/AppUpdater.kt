@@ -2,7 +2,7 @@
 package com.hongguotv.nativeapp
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -46,7 +46,7 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
     private var available: AppUpdate? = null
     private var ready = false
     private var permissionRequested = false
-    private var dialog: AlertDialog? = null
+    private var dialog: Dialog? = null
     /** show() 里主动替换旧弹窗时为真：这次的 dismiss 不该算「用户关掉了提示」。 */
     private var replacing = false
     val showing get() = dialog?.isShowing == true
@@ -187,8 +187,8 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
         buttons.addView(later, LinearLayout.LayoutParams(-2,-2).apply { rightMargin=(12*dp).toInt() })
         buttons.addView(action, LinearLayout.LayoutParams(-2,-2))
         body.addView(buttons)
-        val next = AlertDialog.Builder(activity).setView(TvDialog.card(activity,body)).create()
-        TvDialog.styleWindow(activity,next)
+        val next = TvDialog.dialog(activity, TvDialog.card(activity, body))
+        TvDialog.styleWindow(activity, next)
         dialog = next
         var handled = false
         next.setOnDismissListener {

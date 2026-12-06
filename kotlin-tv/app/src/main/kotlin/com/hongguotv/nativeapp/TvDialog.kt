@@ -2,8 +2,8 @@
 package com.hongguotv.nativeapp
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.Dialog
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -13,15 +13,19 @@ import android.view.ViewGroup
 import com.hongguotv.core.L10n
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
+import java.util.WeakHashMap
 
 /**
  * 统一弹窗视觉层：深色玻璃卡片底、大圆角、细描边、胶囊按钮、 accent 焦点高亮。
- * 所有原生 AlertDialog 统一走这里，保证全应用弹窗观感一致。
+ * 所有弹窗统一基于无 AlertDialogLayout 模板的 [Dialog] 构建，避免部分 Android 9 TV ROM
+ * 的 AlertDialog customPanel 在高 DPI / 540dp 屏幕上把内容和底部按钮裁切压扁。
  * 注意：构建方法只创建不显示，由调用方决定何时 show() 与焦点恢复。
  */
 object TvDialog {
@@ -40,13 +44,33 @@ object TvDialog {
      *  用 Dialog 而非 AlertDialog 登记：选集面板（EpisodePanel）和 NAS 播放器是独立 Dialog 窗口，同样要能被遥控。 */
     private val live = ArrayList<Dialog>()
 
-    /**
-     * [card] 最近产出的卡片，给 [styleWindow] 自然测宽用。
-     * AlertDialog 在 show() 之前 decor 里还没有内容视图（installContent 发生在 show→onCreate），
-     * 从窗口里捞 android.R.id.content 的 child 必然是 null——老代码的自然测宽因此永远落空，
-     * 所有不传 widthDp 的弹窗都走了「半屏回退」宽度。这里在 card() 时登记、styleWindow 时消费。
-     */
+    /** 每个 [dialog] 对应的卡片视图，给 [styleWindow] 测量、限高与挂载用。 */
+    private val dialogCards = WeakHashMap<Dialog, View>()
+
+    /** 兼容仍走 card() + styleWindow() 的调用路径。 */
     private var pendingCard: View? = null
+
+    /**
+     * 限制弹窗卡片最大高度为屏幕安全比例：无论内容是静态还是异步填充（如扫码、快传文件、更新日志），
+     * 窗口高度既能随内容自然伸缩，又永远不会被撑出屏幕底部。
+     */
+    private class MaxHeightFrameLayout(context: Context, private val maxHeightPx: Int) : FrameLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val mode = MeasureSpec.getMode(heightMeasureSpec)
+            val size = MeasureSpec.getSize(heightMeasureSpec)
+            val capped = when (mode) {
+                MeasureSpec.EXACTLY, MeasureSpec.AT_MOST -> minOf(size, maxHeightPx)
+                else -> maxHeightPx
+            }
+            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(capped, MeasureSpec.AT_MOST))
+        }
+    }
+
+    /** 创建绕开 AlertDialog customPanel 测量缺陷的标准弹窗容器；随后必须配合 [styleWindow] 完成挂载与定位。 */
+    fun dialog(activity: Activity, cardView: View): Dialog =
+        Dialog(activity, android.R.style.Theme_Translucent_NoTitleBar).also {
+            dialogCards[it] = cardView
+        }
 
     /**
      * 屏幕上最上层的弹窗，没有就返回 null。
@@ -108,10 +132,10 @@ object TvDialog {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(TvStyle.surface)
-                cornerRadius = dp(activity, 20).toFloat()
+                cornerRadius = dp(activity, 18).toFloat()
                 setStroke(dp(activity, 1), TvStyle.outline)
             }
-            setPadding(dp(activity, 28), dp(activity, 24), dp(activity, 28), dp(activity, 20))
+            setPadding(dp(activity, 24), dp(activity, 18), dp(activity, 24), dp(activity, 16))
         }
         card.addView(content)
         // 弹窗内容常常是拼装出来的，统一兜底翻译一次（见 UiL10n）
@@ -120,13 +144,13 @@ object TvDialog {
         return card
     }
 
-    /** 弹窗标题：20sp 加粗，底部留间距。文案统一走 L10n.tr 翻译。 */
+    /** 弹窗标题：18sp 加粗，底部留间距。文案统一走 L10n.tr 翻译。 */
     fun title(activity: Activity, text: String): TextView = TextView(activity).apply {
         this.text = L10n.tr(text)
-        textSize = 20f
+        textSize = 18f
         setTypeface(null, android.graphics.Typeface.BOLD)
         setTextColor(TvStyle.text)
-        setPadding(0, 0, 0, dp(activity, 14))
+        setPadding(0, 0, 0, dp(activity, 10))
     }
 
     /** 弹窗正文/说明：15sp，muted 色，行高舒适。文案统一走 L10n.tr 翻译。 */
@@ -310,9 +334,9 @@ object TvDialog {
         focusIndex: Int = -1,
         anchorView: View? = null,
         selectedIndex: Int = -1
-    ): AlertDialog {
-        val dialog = AlertDialog.Builder(activity).create()
-        // 标题钉在卡片顶部，不进滚动区：特大/极大档选项行变高放不下时只滚选项，标题始终可见
+    ): Dialog {
+        lateinit var dialog: Dialog
+        // 标题钉在卡片顶部，不进滚动区：选项多或放大档位放不下时只滚选项，标题始终可见
         val heading = title(activity, title)
         val itemsHost = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         // 行宽按最长文案统一：窄弹窗 + 等宽选项行，文字左对齐（Button 默认居中）
@@ -320,7 +344,7 @@ object TvDialog {
             textSize = 15f * activity.resources.displayMetrics.scaledDensity
         }
         val titleTp = android.text.TextPaint(tp).apply {
-            textSize = 20f * activity.resources.displayMetrics.scaledDensity
+            textSize = 18f * activity.resources.displayMetrics.scaledDensity
             typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
         }
         val itemWidth = maxOf(
@@ -334,8 +358,8 @@ object TvDialog {
                 text = label; textSize = 15f; setTextColor(TvStyle.text); includeFontPadding = false
                 id = View.generateViewId()
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(dp(activity, 16), 0, dp(activity, 16), 0)
-                minHeight = dp(activity, 46)
+                setPadding(dp(activity, 14), 0, dp(activity, 14), 0)
+                minHeight = dp(activity, 40)
                 isFocusable = true; isClickable = true
                 // 与清晰度选择器同一套状态：焦点 raised+accent 边框，当前项 selectedSurface，平时 surface 无边框
                 fun paint(focused: Boolean) {
@@ -352,18 +376,17 @@ object TvDialog {
             view.nextFocusUpId = items.getOrNull(index - 1)?.id ?: view.id
             view.nextFocusDownId = items.getOrNull(index + 1)?.id ?: view.id
             // 下限：非锚点弹窗给 M 档下限（规范 §6.5 尺寸承诺），锚点选择器保持自然窄宽避免遮挡播放画面
-            itemsHost.addView(view, LinearLayout.LayoutParams(itemWidth.coerceIn(dp(activity, if(anchorView==null) 360 else 120), dp(activity, 480)), -2).apply { bottomMargin = dp(activity, 8) })
+            itemsHost.addView(view, LinearLayout.LayoutParams(itemWidth.coerceIn(dp(activity, if(anchorView==null) 360 else 120), dp(activity, 480)), -2).apply { bottomMargin = dp(activity, 6) })
         }
-        val scroll = android.widget.ScrollView(activity).apply { isVerticalScrollBarEnabled = false }
+        val scroll = ScrollView(activity).apply {
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
+        }
         scroll.addView(itemsHost, ViewGroup.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
-        // 卡片高度上限：锚点弹窗压到「按钮顶部 → 屏幕底部」以内（小屏电视也放得下），普通弹窗约 60% 屏高。
-        // 交给 styleWindow 在 show 前按真实宽度预先压缩——那里的高度才算得准（见 styleWindow 注释）
-        val a = anchorView
-        val cardCap = if(a != null && a.isAttachedToWindow) {
-            val loc = IntArray(2)
-            a.getLocationOnScreen(loc)
-            activity.resources.displayMetrics.heightPixels - loc[1] - dp(activity, 24)
-        } else (activity.resources.displayMetrics.heightPixels * 0.6f).toInt()
+        // 卡片高度上限提高至 86% 屏高（540dp 下约 464dp，可完整放下 8-9 项播放设置菜单），
+        // 锚点弹窗的 place() 已会自动上移夹回屏内，不再按按钮 y 位置硬压成极矮窗口
+        val cardCap = (activity.resources.displayMetrics.heightPixels * 0.86f).toInt()
         val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         root.addView(heading)
         root.addView(scroll)
@@ -372,14 +395,20 @@ object TvDialog {
             val buttons = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.END
-                setPadding(0, dp(activity, 14), 0, 0)
+                setPadding(0, dp(activity, 10), 0, 0)
             }
             buttons.addView(capsuleButton(activity, extra) { onExtra() })
             root.addView(buttons)
         }
-        dialog.setView(card(activity, root))
+        dialog = dialog(activity, card(activity, root))
         styleWindow(activity, dialog, anchor = anchorView, capPx = cardCap) {
-            items.getOrNull(if(focusIndex in labels.indices) focusIndex else 0)?.requestFocus()
+            val target = items.getOrNull(if(focusIndex in labels.indices) focusIndex else 0)
+            target?.let { v ->
+                scroll.post {
+                    v.requestFocus()
+                    scroll.requestChildRectangleOnScreen(v, android.graphics.Rect(0, 0, v.width, v.height), false)
+                }
+            }
         }
         return dialog
     }
@@ -387,10 +416,10 @@ object TvDialog {
     /**
      * 信息弹窗：标题 + 正文 + 单按钮。
      *
-     * 正文包在滚动区里并给卡片设了高度上限：720p 这类小屏电视上，长说明（如遥控地址）
-     * 原本会把按钮顶出屏幕，现在是正文自己滚，按钮始终可见。
+     * 正文包在滚动区里并给卡片设了高度上限：小屏/540dp 电视上，长说明（如遥控地址）
+     * 不会把按钮顶出屏幕，正文自己滚，按钮始终可见。
      */
-    fun info(activity: Activity, title: String, message: String): AlertDialog {
+    fun info(activity: Activity, title: String, message: String): Dialog {
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         content.addView(title(activity, title))
         val scroll = scrollBody(activity, message)
@@ -398,14 +427,13 @@ object TvDialog {
         val buttons = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
-            setPadding(0, dp(activity, 14), 0, 0)
+            setPadding(0, dp(activity, 12), 0, 0)
         }
         val ok = capsuleButton(activity, "知道了") {}
         buttons.addView(ok, LinearLayout.LayoutParams(-2, -2))
         content.addView(buttons)
-        val dialog = AlertDialog.Builder(activity).setView(card(activity, content)).create()
-        // 卡片总高封顶约六成屏高：内容多就让正文自己滚，标题和按钮永远在屏内
-        val cap = (activity.resources.displayMetrics.heightPixels * 0.65f).toInt()
+        val dialog = dialog(activity, card(activity, content))
+        val cap = (activity.resources.displayMetrics.heightPixels * 0.84f).toInt()
         styleWindow(activity, dialog, widthDp = Size.M.dp, capPx = cap) {
             ok.requestFocus()
             bindScrollKeys(dialog, scroll)
@@ -414,7 +442,6 @@ object TvDialog {
         return dialog
     }
 
-    /** 确认弹窗：标题 + 正文 + 取消/确认双按钮。 */
     /** 二次确认框。
      *  [confirmText] 让调用方把动作写清楚（「清空全部」「删除」），不要一片「确认」；
      *  [danger] 给不可逆操作：确认按钮红底白字、默认焦点仍停在「取消」，防手滑。 */
@@ -425,14 +452,15 @@ object TvDialog {
         confirmText: String = "确认",
         danger: Boolean = false,
         action: () -> Unit
-    ): AlertDialog {
+    ): Dialog {
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         content.addView(title(activity, title))
-        content.addView(body(activity, message))
+        val scroll = scrollBody(activity, message)
+        content.addView(scroll)
         val buttons = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
-            setPadding(0, dp(activity, 14), 0, 0)
+            setPadding(0, dp(activity, 12), 0, 0)
         }
         val cancel = capsuleButton(activity, "取消") {}
         val ok = capsuleButton(activity, confirmText) { action() }.apply { tag = TAG_CONFIRM }
@@ -453,8 +481,9 @@ object TvDialog {
         buttons.addView(cancel, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(activity, 12) })
         buttons.addView(ok, LinearLayout.LayoutParams(-2, -2))
         content.addView(buttons)
-        val dialog = AlertDialog.Builder(activity).setView(card(activity, content)).create()
-        styleWindow(activity, dialog, widthDp = Size.S.dp) { cancel.requestFocus() }
+        val dialog = dialog(activity, card(activity, content))
+        val cap = (activity.resources.displayMetrics.heightPixels * 0.84f).toInt()
+        styleWindow(activity, dialog, widthDp = Size.S.dp, capPx = cap) { cancel.requestFocus() }
         cancel.setOnClickListener { dialog.dismiss() }
         ok.setOnClickListener { dialog.dismiss(); action() }
         return dialog
@@ -495,23 +524,22 @@ object TvDialog {
      * show() 内部 Handler post 出来的，回调落地时窗口已经 addView，很可能已经过了一帧，
      * 在那里改位置就会看到「先出现在默认位置（居中/左上）再飞过去」。
      */
-    fun styleWindow(activity: Activity, dialog: AlertDialog, widthDp: Int? = null, maxWidthDp: Int = 520,
+    fun styleWindow(activity: Activity, dialog: Dialog, widthDp: Int? = null, maxWidthDp: Int = 520,
                     gravity: Int = Gravity.CENTER, marginDp: Int = 0, anchor: View? = null,
                     capPx: Int? = null, onShown: (() -> Unit)? = null) {
         val screen = activity.resources.displayMetrics.widthPixels
         val screenH = activity.resources.displayMetrics.heightPixels
         val cap = dp(activity, maxWidthDp).coerceAtMost((screen * 0.92f).toInt())
+        val effectiveCap = (capPx ?: (screenH * 0.86f).toInt()).coerceAtMost((screenH * 0.90f).toInt())
         // 无论走哪条路径都消费掉登记：过期卡片留到下一个弹窗会造成串宽
+        val registered = dialogCards.remove(dialog)
         val pending = pendingCard
         pendingCard = null
-        // show 前 decor 没有内容视图（见 pendingCard 注释），优先用 card() 登记的卡片；
-        // decor 路径只对已经 show 过的弹窗有意义，留着作双保险
-        val card = pending?.takeIf { it.parent == null }
+        val card = registered
+            ?: pending?.takeIf { it.parent == null }
             ?: dialog.window?.decorView?.findViewById<ViewGroup>(android.R.id.content)?.getChildAt(0)
+        if (card != null) normalizeWeightedScroll(card)
         val width = when {
-            // 显式指定宽度是调用方算好的（内容宽+卡片内边距），只受屏幕约束；
-            // 不能套 maxWidthDp：默认上限 520 会把要 620 的表单弹窗压窄，
-            // 内容又是定宽的，直接顶破卡片右缘（NAS 编辑连接弹窗的溢出就是这么来的）。
             widthDp != null -> dp(activity, widthDp).coerceAtMost((screen * 0.92f).toInt())
             card == null -> (screen * 0.5f).toInt().coerceAtMost(cap)
             else -> {
@@ -521,18 +549,16 @@ object TvDialog {
                 (card.measuredWidth + dp(activity, 6)).coerceAtMost(cap).coerceAtLeast(minOf(dp(activity, 180), cap))
             }
         }
-        // 宽度定了再按 EXACTLY 宽量一次高：宽度不对，换行数就不对，估出来的高度会带偏 anchor 的 y
+        // 宽度定了再按 EXACTLY 宽量一次高：超出 effectiveCap 时压滚动区（无 ScrollView 时自动包裹一层滚动容器），
+        // 确保任何弹窗在 540dp / 高缩放屏上都不裁切底部选项或按钮
         var cardH = 0
         if(card != null) {
-            card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-            // 内容超过 capPx：show 前就把滚动区压到位，否则首帧超高、次帧收缩，位置也跟着跳
-            if(capPx != null && card.measuredHeight > capPx) {
-                shrinkScroll(card, card.measuredHeight - capPx)
-                card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            cardH = fitCardToCap(activity, card, width, effectiveCap)
+            if (registered != null && card.parent == null) {
+                val wrapper = MaxHeightFrameLayout(activity, effectiveCap)
+                wrapper.addView(card, FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT))
+                dialog.setContentView(wrapper)
             }
-            cardH = card.measuredHeight
         }
         val pad = dp(activity, 12)
         val anchorLoc = anchor?.takeIf { it.isAttachedToWindow && it.width > 0 }?.let { a ->
@@ -547,8 +573,6 @@ object TvDialog {
         }
         dialog.window?.let { win ->
             val xy = anchorLoc?.let { place(it) } ?: (dp(activity, marginDp) to 0)
-            // 非浮窗（windowIsFloating=false，见 styles.xml）不再自带变暗遮罩，显式补上，
-            // 保持与浮窗弹窗一致的观感
             win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             win.setDimAmount(0.6f)
             win.setBackgroundDrawableResource(android.R.color.transparent)
@@ -560,11 +584,14 @@ object TvDialog {
                 x = xy.first
                 y = xy.second
             }
-            // 锚点弹窗关掉窗口动画：Material 弹窗的进入动画带缩放，位置明明对也像「从别处飞过来」
             if(anchor != null) win.setWindowAnimations(0)
         }
         dialog.setOnShowListener {
-            // 兜底：show 前锚点还没量出宽度（刚 attach 的极端情况）时补一次定位
+            if (card != null) {
+                // 兜底：部分调用方在 styleWindow 后才往 content 里追加按钮或异步加载内容；
+                // 显示后再检查一次自然高度，超屏时补压/补滚动容器
+                fitCardToCap(activity, card, width, effectiveCap)
+            }
             if(anchorLoc == null) anchor?.takeIf { it.isAttachedToWindow && it.width > 0 }?.let { a ->
                 val loc = IntArray(2).also { a.getLocationOnScreen(it) }
                 val xy = place(loc)
@@ -577,12 +604,58 @@ object TvDialog {
         }
     }
 
-    /** 把第一个 ScrollView 的高度压掉 [delta]（内容超屏时用，show 前调用才能首帧到位）。 */
+    /** 将 WRAP_CONTENT 弹窗里误用 height=0 + weight>0 的 ScrollView 还原为 WRAP_CONTENT，避免 UNSPECIFIED 测量塌陷。 */
+    private fun normalizeWeightedScroll(view: View) {
+        if (view is ScrollView) {
+            val lp = view.layoutParams as? LinearLayout.LayoutParams
+            if (lp != null && lp.height == 0 && lp.weight > 0f) {
+                lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                lp.weight = 0f
+                view.layoutParams = lp
+            }
+            return
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) normalizeWeightedScroll(view.getChildAt(i))
+        }
+    }
+
+    /** 按定宽测量卡片；超过 [effectiveCap] 时先压内部 ScrollView，没有滚动区则自动包一层带滚动条的 ScrollView。 */
+    private fun fitCardToCap(activity: Activity, card: View, width: Int, effectiveCap: Int): Int {
+        card.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        if (card.measuredHeight > effectiveCap) {
+            val shrunk = shrinkScroll(card, card.measuredHeight - effectiveCap)
+            if (!shrunk && card is LinearLayout && card.childCount == 1 && card.getChildAt(0) !is ScrollView) {
+                val inner = card.getChildAt(0)
+                card.removeViewAt(0)
+                val scroll = ScrollView(activity).apply {
+                    isVerticalScrollBarEnabled = true
+                    isScrollbarFadingEnabled = false
+                    scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
+                    addView(inner, ViewGroup.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }
+                val scrollH = (effectiveCap - card.paddingTop - card.paddingBottom).coerceAtLeast(dp(activity, 120))
+                card.addView(scroll, LinearLayout.LayoutParams(-1, scrollH))
+            }
+            card.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        }
+        return card.measuredHeight
+    }
+
+    /** 把第一个 ScrollView 的高度压掉 [delta]（内容超屏时用，show 前调用才能首帧到位），并常显滚动条。 */
     private fun shrinkScroll(view: View, delta: Int): Boolean {
-        if(view is android.widget.ScrollView && view.measuredHeight > 0) {
+        if(view is ScrollView && view.measuredHeight > 0) {
             val p = view.layoutParams
+            if (p is LinearLayout.LayoutParams && p.weight > 0f) p.weight = 0f
             p.height = (view.measuredHeight - delta).coerceAtLeast(view.measuredHeight / 4)
             view.layoutParams = p
+            view.isVerticalScrollBarEnabled = true
+            view.isScrollbarFadingEnabled = false
+            view.scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
             return true
         }
         if(view is ViewGroup) for(i in 0 until view.childCount) {

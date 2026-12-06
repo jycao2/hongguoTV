@@ -197,7 +197,113 @@ class CloudAccountClient(private val http: OkHttpClient) {
         return CloudProfile(id, data.str("user_name").ifBlank { "红果用户" }, avatar)
     }
 
+    /** 最近一次拉取云端历史的来源统计（仅计数与错误类型，不含任何凭据），供日志诊断。 */
+    @Volatile var lastHistorySummary: String = ""
+        private set
+
+    /**
+     * 拉取云端观看/浏览历史：同时查询手机红果 App「观看历史」同源的 read_history/list/v1
+     * 与原有进度表 read_progress/list/v1，按剧集去重并保留较新的观看时间与完整元数据。
+     * 仅调用 read_progress/list/v1（固定 50 条）会漏掉手机端最新浏览记录。
+     */
     fun history(credentials: AccountCredentials): List<CloudProgress> {
+        val histResult = runCatching { readHistory(credentials) }
+        val progResult = runCatching { readProgress(credentials) }
+        if (histResult.isFailure && progResult.isFailure) {
+            lastHistorySummary = "read_history=err(${histResult.exceptionOrNull()?.message?.take(40)}) read_progress=err(${progResult.exceptionOrNull()?.message?.take(40)})"
+            throw (histResult.exceptionOrNull() ?: progResult.exceptionOrNull()!!)
+        }
+        val histRows = histResult.getOrDefault(emptyList())
+        val progRows = progResult.getOrDefault(emptyList())
+        val merged = mergeHistory(histRows, progRows)
+        lastHistorySummary = buildString {
+            append("read_history=").append(if (histResult.isSuccess) histRows.size.toString() else "err(${histResult.exceptionOrNull()?.message?.take(30)})")
+            append(" read_progress=").append(if (progResult.isSuccess) progRows.size.toString() else "err(${progResult.exceptionOrNull()?.message?.take(30)})")
+            append(" merged=").append(merged.size)
+        }
+        if (merged.isEmpty()) return emptyList()
+        val missingIds = merged.filter { it.series.title.isBlank() || it.series.cover.isBlank() }.map { it.series.id }.distinct()
+        if (missingIds.isEmpty()) return merged
+        val seriesMap = HashMap<String, Series>()
+        for (chunk in missingIds.chunked(50)) {
+            val details =
+                runCatching {
+                    json(
+                        credentials,
+                        "/reading/bookapi/multi-detail/v1/",
+                        mapOf(
+                            "book_id" to chunk.joinToString(","),
+                            "book_type" to "2",
+                        ),
+                    ).optJSONArray("data")
+                }.getOrNull() ?: continue
+            details.objects().forEach { row ->
+                val id = row.str("book_id")
+                if (id.isNotBlank()) {
+                    seriesMap[id] =
+                        Series(
+                            id,
+                            row.str("book_name"),
+                            cleanUrl(row.str("thumb_url")),
+                            row.str("abstract"),
+                            episodeBadge(row),
+                        )
+                }
+            }
+        }
+        return merged.map { item ->
+            val extra = seriesMap[item.series.id]
+            val resolved =
+                if (extra != null) {
+                    Series(
+                        item.series.id,
+                        item.series.title.ifBlank { extra.title }.ifBlank { "剧集 ${item.series.id}" },
+                        item.series.cover.ifBlank { extra.cover },
+                        item.series.description.ifBlank { extra.description },
+                        item.series.badge.ifBlank { extra.badge },
+                        item.series.tags.ifBlank { extra.tags },
+                    )
+                } else {
+                    item.series.copy(title = item.series.title.ifBlank { "剧集 ${item.series.id}" })
+                }
+            item.copy(series = resolved)
+        }
+    }
+
+    /** 手机红果 App「观看历史」同源列表（带 next_offset 分页，最新在前）。 */
+    private fun readHistory(credentials: AccountCredentials, maxPages: Int = 3, maxRows: Int = 100): List<CloudProgress> {
+        val out = mutableListOf<CloudProgress>()
+        var offset = 0
+        for (page in 0 until maxPages) {
+            val raw =
+                json(
+                    credentials,
+                    "/reading/bookapi/read_history/list/v1/",
+                    mapOf(
+                        "book_type" to "2",
+                        "limit" to "0",
+                        "offset" to offset.toString(),
+                        "last_min_read_timestamp_ms" to "0",
+                        "full_field" to "true",
+                        "is_first_load" to (if (page == 0) "true" else "false"),
+                        "query_soft_deleted" to "false",
+                    ),
+                )
+            val data = raw.optJSONObject("data") ?: throw IOException("云端观看历史格式已变化")
+            val list =
+                if (data.isNull("data_list")) JSONArray()
+                else data.optJSONArray("data_list") ?: throw IOException("云端观看历史列表格式已变化")
+            out += parseReadHistory(list)
+            if (out.size >= maxRows) break
+            val next = data.optInt("next_offset", -1)
+            if (!data.optBoolean("has_more", false) || next <= offset || list.length() == 0) break
+            offset = next
+        }
+        return out
+    }
+
+    /** 播放进度表（最多 50 条）：与 read_history 合并，兼容仅上报了进度表的旧记录。 */
+    private fun readProgress(credentials: AccountCredentials): List<CloudProgress> {
         val data =
             json(
                 credentials,
@@ -208,32 +314,7 @@ class CloudAccountClient(private val http: OkHttpClient) {
             data.optJSONArray("video_data")
                 ?: data.optJSONObject("data")?.optJSONArray("video_data")
                 ?: throw IOException("云端历史数据格式已变化")
-        val progress = parseProgress(rows)
-        if (progress.isEmpty()) return emptyList()
-        val details =
-            json(
-                    credentials,
-                    "/reading/bookapi/multi-detail/v1/",
-                    mapOf(
-                        "book_id" to progress.map { it.series.id }.joinToString(","),
-                        "book_type" to "2",
-                    ),
-                )
-                .optJSONArray("data") ?: throw IOException("云端剧集资料格式已变化")
-        val series =
-            details.objects().associate { row ->
-                row.str("book_id") to
-                    Series(
-                        row.str("book_id"),
-                        row.str("book_name"),
-                        cleanUrl(row.str("thumb_url")),
-                        row.str("abstract"),
-                        episodeBadge(row),
-                    )
-            }
-        return progress.map {
-            it.copy(series = series[it.series.id] ?: it.series.copy(title = "剧集 ${it.series.id}"))
-        }
+        return parseProgress(rows)
     }
 
     /** Read-only video shelf. Protocol reference: charlie901208/HGTV AccountParser.favorites. */
@@ -505,6 +586,88 @@ class CloudAccountClient(private val http: OkHttpClient) {
                     .distinctBy { it.series.id }
             if (rows.length() > 0 && result.isEmpty()) throw IOException("预约条目格式已变化，请稍后重试")
             return result
+        }
+
+        fun parseReadHistory(rows: JSONArray): List<CloudProgress> =
+            rows
+                .objects()
+                .mapNotNull { row ->
+                    if (row.optBoolean("is_delete", false)) return@mapNotNull null
+                    val id =
+                        row.str("book_id_str")
+                            .ifEmpty { row.str("book_id") }
+                            .ifEmpty { row.str("series_id") }
+                    if (!id.matches(Regex("[0-9]{1,30}"))) return@mapNotNull null
+                    val episode = row.str("vid").ifEmpty { row.str("item_id") }.takeIf { it.matches(Regex("[0-9]{1,30}")) }.orEmpty()
+                    val rawStamp =
+                        row.optLong("read_timestamp_ms").takeIf { it > 0 }
+                            ?: row.optLong("last_watch_time").takeIf { it > 0 }
+                            ?: row.optLong("update_timestamp_ms")
+                    val stamp = if (rawStamp in 1..9999999999L) rawStamp * 1000 else rawStamp.coerceAtLeast(0)
+                    val pos =
+                        (if (row.has("current_play_position")) row.optLong("current_play_position")
+                        else row.optLong("current_play_time")).coerceAtLeast(0)
+                    val dur =
+                        (if (row.has("duration")) row.optLong("duration")
+                        else row.optLong("current_total_time")).coerceAtLeast(0)
+                    val epCount =
+                        row.optInt("episode_cnt", row.optInt("episode_count")).coerceAtLeast(0)
+                    val title = row.str("series_title").ifEmpty { row.str("book_name") }
+                    val cover =
+                        cleanUrl(
+                            row.str("series_cover_url")
+                                .ifEmpty { row.str("thumb_url") }
+                                .ifEmpty { row.str("cover") },
+                        )
+                    CloudProgress(
+                        Series(
+                            id,
+                            title,
+                            cover,
+                            row.str("series_intro").ifEmpty { row.str("abstract") },
+                            if (epCount > 0) "全 $epCount 集" else "",
+                        ),
+                        episode,
+                        (row.optInt("vid_index", 1) - 1).coerceAtLeast(0),
+                        pos,
+                        dur,
+                        stamp,
+                        epCount,
+                    )
+                }
+                .distinctBy { it.series.id }
+                .sortedByDescending { it.updatedAt }
+
+        /** 合并 read_history 与 read_progress：同剧保留更新时间较新的一条，并补全标题/封面/总集数。 */
+        fun mergeHistory(primary: List<CloudProgress>, secondary: List<CloudProgress>): List<CloudProgress> {
+            val byId = LinkedHashMap<String, CloudProgress>()
+            for (row in primary + secondary) {
+                val cur = byId[row.series.id]
+                if (cur == null) {
+                    byId[row.series.id] = row
+                } else {
+                    val pickRow =
+                        row.updatedAt > cur.updatedAt ||
+                            (row.updatedAt == cur.updatedAt && (row.position > cur.position || row.episodeIndex > cur.episodeIndex))
+                    val newer = if (pickRow) row else cur
+                    val older = if (pickRow) cur else row
+                    byId[row.series.id] =
+                        newer.copy(
+                            series =
+                                Series(
+                                    newer.series.id,
+                                    newer.series.title.ifBlank { older.series.title },
+                                    newer.series.cover.ifBlank { older.series.cover },
+                                    newer.series.description.ifBlank { older.series.description },
+                                    newer.series.badge.ifBlank { older.series.badge },
+                                    newer.series.tags.ifBlank { older.series.tags },
+                                ),
+                            episodeId = newer.episodeId.ifBlank { older.episodeId },
+                            episodeCount = maxOf(newer.episodeCount, older.episodeCount),
+                        )
+                }
+            }
+            return byId.values.sortedByDescending { it.updatedAt }
         }
 
         fun parseProgress(rows: JSONArray): List<CloudProgress> =

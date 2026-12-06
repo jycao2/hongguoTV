@@ -2,7 +2,7 @@
 package com.hongguotv.nativeapp
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.app.ActivityManager
 import android.os.Build
 import android.os.Bundle
@@ -98,7 +98,7 @@ class MainActivity: Activity() {
         RandomRecommender(repository, items)
     }
     private var randomReplenishing=false
-    private var randomDialog: AlertDialog?=null
+    private var randomDialog: Dialog?=null
 
     // ——— 推荐流（官方「猜你喜欢」个性化流）：上下换剧、播完自动下一部、确认进详情 ———
     /** 推荐用设备身份：必须注册过的干净身份，裸随机身份 tab/v 一律 110 ILLEGAL_ACCESS。 */
@@ -266,8 +266,8 @@ class MainActivity: Activity() {
     private val scrollPositions=mutableMapOf<String,Int>()
     /** 与 scrollPositions 配对的像素偏移（首个可见卡片 top 相对 RecyclerView 顶）：原位恢复视口用。 */
     private val scrollOffsets=mutableMapOf<String,Int>()
-    /** 上次触发列表重建时的云端数据签名（登录态+云端记录数+云端收藏数）：状态文本变化不再重建页面。 */
-    private var lastCloudSig=0
+    /** 上次触发列表重建时的云端数据内容指纹（含登录态、记录内容/进度/时间戳与收藏内容）：状态文本变化不重建，内容变化必刷新。 */
+    private var lastCloudSig=""
     private var prefetchAttemptAt=0L
     private var prefetchAttempts=0
     /** 已就绪但「不预挂」的日志去重键：避免 tick 每秒重复打。 */
@@ -478,6 +478,40 @@ class MainActivity: Activity() {
     // 播放中长按菜单键呼出快捷面板：短按仍在抬起时执行用户设定行为
     private var menuLongFired=false
     private val menuLongRunnable=Runnable { menuLongFired=true; showQuickPanel() }
+    // 播放中遥控器 ↑↓ 双击换集（400ms 窗口）：单按延迟执行选集/更多，连续按两下直接切上一集/下一集
+    private val dpadDoubleTapMs=400L
+    private var pendingUpDownKey=0
+    private var pendingUpDownAt=0L
+    private val pendingUpDownRunnable=Runnable {
+        val key=pendingUpDownKey
+        pendingUpDownKey=0
+        if(screen!="player" || panel || playError || recommendMode || episodePanel!=null) return@Runnable
+        when(key) {
+            KeyEvent.KEYCODE_DPAD_DOWN -> showEpisodePanel(hud)
+            KeyEvent.KEYCODE_DPAD_UP -> showPanel()
+        }
+    }
+    private fun cancelPendingUpDown() {
+        pendingUpDownKey=0
+        main.removeCallbacks(pendingUpDownRunnable)
+    }
+    private fun handlePlayerUpDown(key: Int) {
+        if(extras.dpadUpDownAction==PlaybackExtras.UPDOWN_SWITCH) {
+            cancelPendingUpDown()
+            skipEpisode(if(key==KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1,reveal=true)
+            return
+        }
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(pendingUpDownKey==key && now-pendingUpDownAt<=dpadDoubleTapMs) {
+            cancelPendingUpDown()
+            skipEpisode(if(key==KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1,reveal=true)
+            return
+        }
+        cancelPendingUpDown()
+        pendingUpDownKey=key
+        pendingUpDownAt=now
+        main.postDelayed(pendingUpDownRunnable,dpadDoubleTapMs)
+    }
     // 收藏排序：update 最近更新 / watch 最近观看 / name 名称；管理模式支持多选批量取消收藏
     private var favoriteManage=false
     private val favoriteSelected=linkedSetOf<String>()
@@ -650,7 +684,7 @@ class MainActivity: Activity() {
     private var pointerCenter: TextView?=null
     /** 最近一次输入是否来自指针（鼠标/触控板）：滚轮只滚视口，网格不该为它补焦点。 */
     private var pointerInput=false
-    private var speedDialog: AlertDialog?=null
+    private var speedDialog: Dialog?=null
     private var pendingSeek: Long?=null
     private var playError=false
     private var lastSaved=0L
@@ -896,8 +930,19 @@ class MainActivity: Activity() {
             // 账号事件只在云端数据实际变化时才重建列表页：读取过程的每条状态文本
             // （正在读取/已读取 N 部/读取失败）都会触发 changed()，若全部重建，
             // 用户在最近观看/收藏页往下滚的几秒内会被整页弹回顶部 2~3 次（issue #19.2）。
-            // 签名=登录态+云端记录数+云端收藏数+上新计数；数据到达/清空/上新角标变化时才变化。
-            val sig=if(accountManager.signedIn) 1+accountManager.cloudRows().size+accountManager.cloudFavoriteRows().size*1000+(library.updatedCloudFavorites()+library.cloudNewCount())*1000000 else 0
+            // 内容指纹涵盖登录态、每条云端记录的 id/集数/进度/更新时间、每条云端收藏的 id/时间与上新计数：
+            // 即使总数维持 limit=50 不变，手机端新看或续看剧集也会立刻触发界面刷新。
+            val sig=if(accountManager.signedIn) buildString {
+                append("1|")
+                accountManager.cloudRows().forEach { r ->
+                    append(r.series.id).append(':').append(r.episodeIndex).append(':').append(r.position).append(':').append(r.updatedAt).append(',')
+                }
+                append('|')
+                accountManager.cloudFavoriteRows().forEach { f ->
+                    append(f.series.id).append(':').append(f.collectedAt).append(',')
+                }
+                append('|').append(library.updatedCloudFavorites()).append(':').append(library.cloudNewCount())
+            } else ""
             if(sig!=lastCloudSig) {
                 lastCloudSig=sig
                 // isLoaded 必须查：recreate()（换主题/缩放）会新建 AccountManager 并可能立刻回调，
@@ -1794,6 +1839,7 @@ class MainActivity: Activity() {
                     else {
                         Toast.makeText(this,L10n.tr("正在刷新云端收藏…"),Toast.LENGTH_SHORT).show()
                         accountManager.refreshFavorites {
+                            Toast.makeText(this,L10n.tr(accountManager.syncStatus),Toast.LENGTH_SHORT).show()
                             favoriteCloudRefresh?.takeIf { it.isAttachedToWindow }?.requestFocus()
                         }
                         main.postDelayed({ favoriteCloudRefresh?.takeIf { it.isAttachedToWindow }?.requestFocus() }, 600)
@@ -1839,6 +1885,7 @@ class MainActivity: Activity() {
                     else {
                         Toast.makeText(this,L10n.tr("正在刷新云端记录…"),Toast.LENGTH_SHORT).show()
                         accountManager.refreshHistory {
+                            Toast.makeText(this,L10n.tr(accountManager.syncStatus),Toast.LENGTH_SHORT).show()
                             historyRefresh?.takeIf { it.isAttachedToWindow }?.requestFocus()
                         }
                         main.postDelayed({ historyRefresh?.takeIf { it.isAttachedToWindow }?.requestFocus() }, 600)
@@ -2062,8 +2109,8 @@ class MainActivity: Activity() {
         // 已登录但云端收藏还没拉到（启动时拉取失败等）：进页面顺手补拉一次，完成后 onAccountChanged 重建展示
         if(tab==3 && !favoriteManage && collection==null && accountManager.signedIn &&
             !accountManager.cloudFavoritesLoaded && !accountManager.isBusy) accountManager.refreshFavorites()
-        // 云端收藏的续播角标来自云端观看记录：没拉到同样顺手补拉，拉到后经签名变化重建
-        if(tab==3 && !favoriteManage && collection==null && accountManager.signedIn &&
+        // 云端观看记录在「最近观看」和「我的收藏（续播角标）」均需展示：启动阶段若未拉到，进页自动补拉一次
+        if(((tab==3 && !favoriteManage) || tab==4) && collection==null && accountManager.signedIn &&
             !accountManager.cloudHistoryLoaded && !accountManager.isBusy) accountManager.refreshHistory()
         var localCount=0
         if(isHomeWall) {
@@ -2677,7 +2724,7 @@ class MainActivity: Activity() {
             // 云端优先；云端记录还没拉到/没这部时退回本机播放记录，一样能续播
             val cloudFavLocalResume=if(cloudFav!=null && cloudFavProgress==null) library.progress(item.id) else null
             val cloudFavResumeLabel=when {
-                cloudFavProgress!=null -> "第 ${cloudFavProgress.episodeIndex+1} 集 · ${formatTime(cloudFavProgress.position)}"
+                cloudFavProgress!=null -> if(cloudFavProgress.position>0) "第 ${cloudFavProgress.episodeIndex+1} 集 · ${formatTime(cloudFavProgress.position)}" else "第 ${cloudFavProgress.episodeIndex+1} 集"
                 cloudFavLocalResume!=null -> "第 ${cloudFavLocalResume.episodeIndex+1} 集 · ${formatTime(cloudFavLocalResume.position)}"
                 else -> null
             }
@@ -2744,7 +2791,7 @@ class MainActivity: Activity() {
             else holder.progress.visibility=View.GONE
             // 收藏管理模式：角标前缀 ✓ 表示已勾选，确认键只切换勾选不进详情
             val managePicked=tab==3 && favoriteManage && item.id in favoriteSelected
-            holder.badge.text=if(hMeta!=null) hMeta.badge else if(cloudRow!=null) "第 ${cloudRow.episodeIndex+1} 集 · ${formatTime(cloudRow.position)} · 云端" else if(cloudFav!=null) (cloudFavResumeLabel?.let { "$it · " } ?: "")+(if(cloudFavUpdate!=null) "更新至 ${cloudFavUpdate.total} 集" else "尚未检查更新")+if(cloudFavSuffix.isEmpty()) "" else " · $cloudFavSuffix" else if(tab==3) (if(favoriteManage && managePicked) "✓ " else "")+library.favoriteLabel(item.id) else if(ranked) rankPosition?.heat?.ifBlank { "热度暂无" } ?: "热度暂无" else if(progress!=null) if(library.watched(item.id)) "整剧已看完" else "第 ${progress.episodeIndex+1} 集 · ${formatTime(progress.position)}" else item.badge
+            holder.badge.text=if(hMeta!=null) hMeta.badge else if(cloudRow!=null) (if(cloudRow.position>0) "第 ${cloudRow.episodeIndex+1} 集 · ${formatTime(cloudRow.position)} · 云端" else "第 ${cloudRow.episodeIndex+1} 集 · 云端") else if(cloudFav!=null) (cloudFavResumeLabel?.let { "$it · " } ?: "")+(if(cloudFavUpdate!=null) "更新至 ${cloudFavUpdate.total} 集" else "尚未检查更新")+if(cloudFavSuffix.isEmpty()) "" else " · $cloudFavSuffix" else if(tab==3) (if(favoriteManage && managePicked) "✓ " else "")+library.favoriteLabel(item.id) else if(ranked) rankPosition?.heat?.ifBlank { "热度暂无" } ?: "热度暂无" else if(progress!=null) if(library.watched(item.id)) "整剧已看完" else "第 ${progress.episodeIndex+1} 集 · ${formatTime(progress.position)}" else item.badge
             holder.badge.setTextColor(if(managePicked) gold else if(ranked || tab==3 || hMeta?.section=="updates") accent else muted)
             // 只登记本机收藏卡的角标：同剧在云端区再出现一次时不能登记（favoriteBadges 按 id 存、
             // 后绑定的会覆盖前一个，刷新本机 label 会把文字写进云端卡的角标）
@@ -3601,7 +3648,7 @@ class MainActivity: Activity() {
         upDownRow=setting(keys,"遥控上下键  ·  ${upDownLabel(extras.dpadUpDownAction)}",{
             extras.dpadUpDownAction=if(extras.dpadUpDownAction==PlaybackExtras.UPDOWN_SWITCH) PlaybackExtras.UPDOWN_PANEL else PlaybackExtras.UPDOWN_SWITCH
             upDownRow.value=upDownLabel(extras.dpadUpDownAction); keyHints?.text=keyHintText()
-        },desc="播放页上下键的行为：直接切上一集/下一集，或打开选集面板。改完底部按键提示同步更新。")
+        },desc="播放页上下键的行为：默认单按打开选集/更多、连续按两下（双击）切换上一集/下一集；也可改为单按直接切换集数。")
         withOptions(upDownRow,
             labels={ listOf("切换集数","选集面板") },
             selectedIndex={ if(extras.dpadUpDownAction==PlaybackExtras.UPDOWN_SWITCH) 0 else 1 },
@@ -4703,11 +4750,11 @@ class MainActivity: Activity() {
         // 小屏仍以「屏幕高-230dp」兜底，最低 200dp。
         val cardWidth=dp(132)
         val posterHeight=(cardWidth/TvStyle.POSTER_ASPECT).toInt()
-        val contentHeight=minOf(posterHeight*2+dp(178),resources.displayMetrics.heightPixels-dp(230)).coerceAtLeast(dp(200))
+        val contentHeight=minOf(posterHeight*2+dp(156),resources.displayMetrics.heightPixels-dp(210)).coerceAtLeast(dp(190))
         body.addView(content,lp(-1,contentHeight).apply { bottomMargin=dp(10) })
-        val dlg=AlertDialog.Builder(this).setView(TvDialog.card(this,body)).create()
+        val dlg=TvDialog.dialog(this,TvDialog.card(this,body))
         // 海报网格 2 列异步填充，宽度必须固定，不能收缩到内容：
-        // 2×132 卡片 + 8 间距 + 卡片左右内边距 56 ≈ 330dp
+        // 2×132 卡片 + 8 间距 + 卡片左右内边距 48 ≈ 330dp
         TvDialog.styleWindow(this,dlg,widthDp=330)
         randomDialog=dlg
         dlg.show()
@@ -6416,7 +6463,7 @@ class MainActivity: Activity() {
             val base=L10n.tr(prefix)+L10n.tr("左右 换集 · 长按 快进/快退    上下 换剧    确认 暂停 · 长按 进详情    菜单 控制条 · 长按 快捷面板    返回 回上页")
             return if(mouseSeen) base+"    "+L10n.tr("鼠标 单击 暂停/播放 · 上下滑 换剧 · 拖进度条/滚轮 快进快退 · 右键 退出") else base
         }
-        val upDown=if(extras.dpadUpDownAction==PlaybackExtras.UPDOWN_SWITCH) L10n.tr("↓ 下一集    ↑ 上一集") else L10n.tr("↓ 选集    ↑ 更多")
+        val upDown=if(extras.dpadUpDownAction==PlaybackExtras.UPDOWN_SWITCH) L10n.tr("↓ 下一集    ↑ 上一集") else L10n.tr("↓ 选集 / 双击下集    ↑ 更多 / 双击上集")
         val parts=mutableListOf(L10n.tr("确认 暂停/播放"),L10n.tr("左右 快退/快进"),L10n.tr("长按右键 3× 快进"),upDown,L10n.tr("长按菜单 快捷面板"))
         // 没在用鼠标就不提鼠标手势：屏幕上写着「拖进度条」，人伸手去摸遥控器只会更迷糊
         if(mouseSeen) {
@@ -6583,12 +6630,16 @@ class MainActivity: Activity() {
         VideoFrameMode.FILL -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
     }
     private fun showFramePicker(anchor: View,inPlayer: Boolean) {
-        tvTools.choose(if(inPlayer) "本剧画面模式" else "全局画面模式",listOf("完整画面 · 保留比例与全部内容","等比铺满 · 会裁掉部分画面与字幕","拉伸铺满 · 画面比例会改变"),anchor,{ index ->
+        val current=VideoFrameMode.entries.indexOf(effectiveFrame()).coerceAtLeast(0)
+        val rawLabels=listOf("完整画面 · 保留比例与全部内容","等比铺满 · 会裁掉部分画面与字幕","拉伸铺满 · 画面比例会改变")
+        tvTools.choose(if(inPlayer) "本剧画面模式" else "全局画面模式",
+            rawLabels.mapIndexed { i,label -> label+(if(i==current) "   ·   当前" else "") },
+            anchor,{ index ->
             // 播放中只改这一部剧，全局默认留给设置页
             if(inPlayer) sessionFrame=VideoFrameMode.entries[index] else library.frameMode=VideoFrameMode.entries[index]
             playerView?.resizeMode=frameResizeMode()
             if(anchor.tag!="playback-settings") anchor.setValueLabel((if(inPlayer) "画面 " else "画面模式  ·  ")+effectiveFrame().label)
-        })
+        },focusIndex=current)
     }
     private fun applyDanmakuPrefs()=danmakuView?.applyPrefs(library.danmakuOpacity,library.danmakuFont,library.danmakuSpeed,library.danmakuRows)
     private fun resetDanmakuPrefs() {
@@ -6667,30 +6718,33 @@ class MainActivity: Activity() {
             row.setTextColor(when { checked[index]&&focus -> TvStyle.background; focus -> TvStyle.text; checked[index] -> TvStyle.accent; else -> TvStyle.muted })
             row.setTypeface(null,if(focus||checked[index]) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
         }
-        val dialog=AlertDialog.Builder(this).create()
+        lateinit var dialog: Dialog
         val rows=words.mapIndexed { index,word ->
             Button(this).apply {
                 id=View.generateViewId()
-                textSize=16f
-                minHeight=dp(46)
+                textSize=15f
+                minHeight=dp(40)
                 gravity=Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(dp(20),0,dp(20),0)
+                setPadding(dp(16),0,dp(16),0)
                 paint(this,index,false)
                 setOnFocusChangeListener { _,has -> paint(this,index,has) }
                 setOnClickListener { checked[index]=!checked[index]; paint(this,index,isFocused) }
             }
         }
-        val scroll=ScrollView(this).apply { isVerticalScrollBarEnabled=false }
+        val scroll=ScrollView(this).apply {
+            isVerticalScrollBarEnabled=true
+            isScrollbarFadingEnabled=false
+            scrollBarStyle=View.SCROLLBARS_INSIDE_INSET
+        }
         val list=column()
         rows.forEachIndexed { index,row ->
             row.nextFocusUpId=rows.getOrNull(index-1)?.id ?: row.id
             row.nextFocusDownId=rows.getOrNull(index+1)?.id ?: row.id
-            list.addView(row,lp(-1,-2).apply { bottomMargin=dp(8) })
+            list.addView(row,lp(-1,-2).apply { bottomMargin=dp(6) })
         }
         scroll.addView(list,lp(-1,-2))
-        TvDialog.capHeight(this,scroll)
         content.addView(scroll,lp(-1,-2))
-        val buttons=row().apply { gravity=Gravity.END; setPadding(0,dp(14),0,0) }
+        val buttons=row().apply { gravity=Gravity.END; setPadding(0,dp(12),0,0) }
         val clear=TvDialog.capsuleButton(this,"清空") {
             extras.blockedWords=emptySet(); applyBlockedWords(); anchor.setValueLabel("弹幕屏蔽词  ·  0 个")
             for(i in checked.indices) checked[i]=false
@@ -6700,12 +6754,13 @@ class MainActivity: Activity() {
             extras.blockedWords=words.filterIndexed { index,_ -> checked[index] }.toSet()
             applyBlockedWords(); anchor.setValueLabel("弹幕屏蔽词  ·  ${extras.blockedWords.size} 个")
             Toast.makeText(this@MainActivity,L10n.tr("屏蔽词已保存，立即生效"),Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
         }
         buttons.addView(clear,lp(-2,-2).apply { rightMargin=dp(12) })
         buttons.addView(save,lp(-2,-2))
         content.addView(buttons)
-        dialog.setView(TvDialog.card(this,content)) // setView 必须在 styleWindow 前：自然测宽要读到卡片
-        TvDialog.styleWindow(this,dialog) { rows.firstOrNull()?.requestFocus() }
+        dialog=TvDialog.dialog(this,TvDialog.card(this,content))
+        TvDialog.styleWindow(this,dialog,capPx=(resources.displayMetrics.heightPixels*0.84f).toInt()) { rows.firstOrNull()?.requestFocus() }
         dialog.setOnDismissListener { if(anchor.isAttachedToWindow) anchor.requestFocus() }
         dialog.show()
     }
@@ -6784,7 +6839,7 @@ class MainActivity: Activity() {
         val content=column()
         val status=textLive("选择一项开始检测",14f,muted).apply { setPadding(dp(8),0,dp(8),dp(10)) }
         content.addView(status)
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: Dialog
         // 6 项拆两行各 3 个：弹窗收窄后单行 6 个 weight 均分会把按钮压到逐字竖排换行
         val rows=List(2) { row() }
         val buttons=mutableListOf<TextView>()
@@ -6849,7 +6904,7 @@ class MainActivity: Activity() {
         content.addView(rows[0])
         content.addView(rows[1],lp(-1,-2).apply { topMargin=dp(8) })
         content.addView(text("说明：每项只发一次请求；账号与云端检测需要先登录，未登录会跳过。",12f,muted).apply { setPadding(dp(8),dp(10),dp(8),0) })
-        dialog=AlertDialog.Builder(this).setView(TvDialog.card(this,content)).create()
+        dialog=TvDialog.dialog(this,TvDialog.card(this,content))
         TvDialog.styleWindow(this,dialog,widthDp=340)
         dialog.setOnDismissListener { if(anchor.isAttachedToWindow) anchor.requestFocus() }
         dialog.show(); buttons.first().requestFocus()
@@ -7136,9 +7191,10 @@ class MainActivity: Activity() {
         val current=if(inPlayer) effectiveSpeed() else library.playbackSpeed
         val content=column()
         content.addView(TvDialog.title(this,if(inPlayer) "本剧倍速" else "全局默认倍速"))
-        if(inPlayer) content.addView(text("只对当前这部剧生效，不改「设置 → 播放」里的默认倍速",12f,muted).apply { setPadding(dp(8),0,dp(8),dp(8)) })
-        lateinit var dialog: AlertDialog
-        // 同清晰度选择器：按钮比 ListView 更可靠，电视上不会出现「按了没反应」
+        if(inPlayer) content.addView(text("只对当前这部剧生效，不改「设置 → 播放」里的默认倍速",12f,muted).apply { setPadding(dp(4),0,dp(4),dp(6)) })
+        lateinit var dialog: Dialog
+        // 选项放进带常显滚动条的 ScrollView，并紧凑行高（40dp+6dp）：540dp 屏可直接看全 0.75×~2×，大缩放下也可顺畅滚动
+        val listHost=column()
         val items=mutableListOf<TextView>()
         speeds.forEach { speed ->
             val isCurrent=speed==current
@@ -7151,27 +7207,40 @@ class MainActivity: Activity() {
                 dialog.dismiss()
             }
             items+=item
-            // 选项只是文字行，居中排版既费横向空间又难扫读；左对齐后弹窗可以收得很窄
             item.gravity=Gravity.CENTER_VERTICAL
-            item.setPadding(dp(16),dp(10),dp(16),dp(10))
-            content.addView(item,lp(-1,dp(46)).apply { bottomMargin=dp(8) })
+            item.setPadding(dp(14),dp(8),dp(14),dp(8))
+            listHost.addView(item,lp(-1,dp(40)).apply { bottomMargin=dp(6) })
         }
         items.forEachIndexed { index,view ->
             view.nextFocusUpId=items.getOrNull(index-1)?.id ?: view.id
             view.nextFocusDownId=items.getOrNull(index+1)?.id ?: view.id
         }
-        dialog=AlertDialog.Builder(this).setView(TvDialog.card(this,content)).create()
-        // 播放中靠左小窗：只是换个倍速，没必要居中盖住大半个画面；
-        // 设置页没有播放画面要护，全局默认值是正式决定，居中更像「对话框」
-        TvDialog.styleWindow(this,dialog,maxWidthDp=380,
-            gravity=if(inPlayer) Gravity.START else Gravity.CENTER,marginDp=48)
+        val scroll=ScrollView(this).apply {
+            isVerticalScrollBarEnabled=true
+            isScrollbarFadingEnabled=false
+            scrollBarStyle=View.SCROLLBARS_INSIDE_INSET
+            addView(listHost,lp(-1,-2))
+        }
+        content.addView(scroll,lp(-1,-2))
+        dialog=TvDialog.dialog(this,TvDialog.card(this,content))
+        val target=items.getOrNull(speeds.indexOf(current)) ?: items.firstOrNull()
+        // 播放中靠左小窗：只是换个倍速，没必要居中盖住大半个画面；设置页居中
+        TvDialog.styleWindow(this,dialog,maxWidthDp=360,
+            gravity=if(inPlayer) Gravity.START else Gravity.CENTER,marginDp=48,
+            capPx=(resources.displayMetrics.heightPixels*0.86f).toInt()) {
+            target?.let { v ->
+                scroll.post {
+                    v.requestFocus()
+                    scroll.requestChildRectangleOnScreen(v,android.graphics.Rect(0,0,v.width,v.height),false)
+                }
+            }
+        }
         speedDialog=dialog
         dialog.setOnDismissListener {
             speedDialog=null
             if(anchor.isAttachedToWindow) { anchor.requestFocus(); if(inPlayer) showHud() }
         }
         dialog.show()
-        (items.getOrNull(speeds.indexOf(current)) ?: items.firstOrNull())?.requestFocus()
     }
     /** 软解（bvc2）清晰度选择（用户 2026-11-21）：默认 360P 老电视友好。
      *  只影响 bvc2 垫底档的选择；调高后软解跟不上，性能看门狗仍会自动降回来。 */
@@ -7180,8 +7249,9 @@ class MainActivity: Activity() {
         val current=library.softQuality
         val content=column()
         content.addView(TvDialog.title(this,"软解清晰度"))
-        content.addView(text("bvc2 软解专用档位，普通剧集不受影响。老电视建议 360P；调高画质更好，但软解跟不上会自动降回来。",12f,muted).apply { setPadding(dp(8),0,dp(8),dp(8)) })
-        lateinit var dialog: AlertDialog
+        content.addView(text("bvc2 软解专用档位，普通剧集不受影响。老电视建议 360P；调高画质更好，但软解跟不上会自动降回来。",12f,muted).apply { setPadding(dp(4),0,dp(4),dp(6)) })
+        lateinit var dialog: Dialog
+        val listHost=column()
         val items=mutableListOf<TextView>()
         options.forEach { q ->
             val isCurrent=q==current
@@ -7192,15 +7262,26 @@ class MainActivity: Activity() {
             }
             items+=item
             item.gravity=Gravity.CENTER_VERTICAL
-            item.setPadding(dp(16),dp(10),dp(16),dp(10))
-            content.addView(item,lp(-1,dp(46)).apply { bottomMargin=dp(8) })
+            item.setPadding(dp(14),dp(8),dp(14),dp(8))
+            listHost.addView(item,lp(-1,dp(40)).apply { bottomMargin=dp(6) })
         }
         items.forEachIndexed { index,view ->
             view.nextFocusUpId=items.getOrNull(index-1)?.id ?: view.id
             view.nextFocusDownId=items.getOrNull(index+1)?.id ?: view.id
         }
-        dialog=AlertDialog.Builder(this).setView(TvDialog.card(this,content)).create()
-        TvDialog.styleWindow(this,dialog,maxWidthDp=380,gravity=Gravity.CENTER,marginDp=48)
+        val scroll=ScrollView(this).apply {
+            isVerticalScrollBarEnabled=true
+            isScrollbarFadingEnabled=false
+            scrollBarStyle=View.SCROLLBARS_INSIDE_INSET
+            addView(listHost,lp(-1,-2))
+        }
+        content.addView(scroll,lp(-1,-2))
+        dialog=TvDialog.dialog(this,TvDialog.card(this,content))
+        val target=items.getOrNull(options.indexOf(current)) ?: items.firstOrNull()
+        TvDialog.styleWindow(this,dialog,maxWidthDp=360,gravity=Gravity.CENTER,marginDp=48,
+            capPx=(resources.displayMetrics.heightPixels*0.86f).toInt()) {
+            target?.let { v -> scroll.post { v.requestFocus() } }
+        }
         dialog.setOnDismissListener { if(anchor.isAttachedToWindow) anchor.requestFocus() }
         dialog.show()
     }
@@ -7210,10 +7291,9 @@ class MainActivity: Activity() {
         val current=if(inPlayer) effectiveQuality() else library.maxQuality
         val content=column()
         content.addView(TvDialog.title(this,if(inPlayer) "本剧清晰度" else "全局默认清晰度"))
-        if(inPlayer) content.addView(text("只对当前这部剧生效，不改「设置 → 播放」里的默认清晰度",12f,muted).apply { setPadding(dp(8),0,dp(8),dp(8)) })
-        lateinit var dialog: AlertDialog
-        // 用按钮而不是 ListView：弹窗里的 ListView 在部分电视上收不到遥控确认键，
-        // 用户按了没反应却看不出原因。按钮的点击路径最稳。
+        if(inPlayer) content.addView(text("只对当前这部剧生效，不改「设置 → 播放」里的默认清晰度",12f,muted).apply { setPadding(dp(4),0,dp(4),dp(6)) })
+        lateinit var dialog: Dialog
+        val listHost=column()
         val items=mutableListOf<TextView>()
         options.forEach { quality ->
             val isCurrent=quality==current
@@ -7232,22 +7312,31 @@ class MainActivity: Activity() {
                 if(inPlayer && !isCurrent) playEpisode(episodeIndex,currentPosition(),player?.playWhenReady ?: requestedAutoplay)
             }
             items+=item
-            // 与倍速选择器一致：行左对齐、弹窗靠左收窄，不遮播放画面
             item.gravity=Gravity.CENTER_VERTICAL
-            item.setPadding(dp(16),dp(10),dp(16),dp(10))
-            content.addView(item,lp(-1,dp(46)).apply { bottomMargin=dp(8) })
+            item.setPadding(dp(14),dp(8),dp(14),dp(8))
+            listHost.addView(item,lp(-1,dp(40)).apply { bottomMargin=dp(6) })
         }
         items.forEachIndexed { index,view ->
             view.nextFocusUpId=items.getOrNull(index-1)?.id ?: view.id
             view.nextFocusDownId=items.getOrNull(index+1)?.id ?: view.id
         }
-        dialog=AlertDialog.Builder(this).setView(TvDialog.card(this,content)).create()
+        val scroll=ScrollView(this).apply {
+            isVerticalScrollBarEnabled=true
+            isScrollbarFadingEnabled=false
+            scrollBarStyle=View.SCROLLBARS_INSIDE_INSET
+            addView(listHost,lp(-1,-2))
+        }
+        content.addView(scroll,lp(-1,-2))
+        dialog=TvDialog.dialog(this,TvDialog.card(this,content))
+        val target=items.getOrNull(options.indexOf(current)) ?: items.firstOrNull()
         // 与倍速选择器同一规则：播放中靠左小窗，设置页居中
-        TvDialog.styleWindow(this,dialog,maxWidthDp=380,
-            gravity=if(inPlayer) Gravity.START else Gravity.CENTER,marginDp=48)
+        TvDialog.styleWindow(this,dialog,maxWidthDp=360,
+            gravity=if(inPlayer) Gravity.START else Gravity.CENTER,marginDp=48,
+            capPx=(resources.displayMetrics.heightPixels*0.86f).toInt()) {
+            target?.let { v -> scroll.post { v.requestFocus() } }
+        }
         dialog.setOnDismissListener { if(anchor.isAttachedToWindow) anchor.requestFocus() }
         dialog.show()
-        (items.getOrNull(options.indexOf(current)) ?: items.firstOrNull())?.requestFocus()
     }
     /** 顶部导航栏模块：与实际顶栏对齐——搜索/排行榜/本地库/片源/我的；收藏与最近观看是"我的"的子 tab，不单独列。 */
     private fun navModuleNames()=listOf("search" to "搜索","rank" to "排行榜","nas" to "本地库","source" to "片源","mine" to "我的")
@@ -7266,11 +7355,14 @@ class MainActivity: Activity() {
         val content=column()
         content.addView(TvDialog.title(this,"导航模块"))
         content.addView(text("首页与设置始终显示；关闭后会从顶部导航栏移除，收藏与观看记录不会删除。",13f,muted)
-            .apply { setPadding(0,0,0,dp(10)) })
-        lateinit var dialog: AlertDialog
+            .apply { setPadding(0,0,0,dp(8)) })
+        lateinit var dialog: Dialog
+        val listHost=column()
+        val moduleRows=mutableListOf<Button>()
         navModuleNames().forEach { (key,label) ->
             fun rowText()="$label  ·  ${if(navModuleHidden(key)) "已隐藏" else "显示中"}"
             val row=TvDialog.capsuleButton(this,rowText()) { }
+            row.minHeight=dp(40)
             row.gravity=Gravity.START or Gravity.CENTER_VERTICAL
             row.setPadding(dp(16),0,dp(16),0)
             row.setOnClickListener {
@@ -7282,21 +7374,30 @@ class MainActivity: Activity() {
                 }
                 row.text=rowText(); anchor.setValueLabel(navModulesLabel())
             }
-            content.addView(row,lp(-1,dp(46)).apply { bottomMargin=dp(8) })
+            moduleRows+=row
+            listHost.addView(row,lp(-1,dp(40)).apply { bottomMargin=dp(6) })
         }
-        val buttons=row().apply { gravity=Gravity.END; setPadding(0,dp(6),0,0) }
+        val scroll=ScrollView(this).apply {
+            isVerticalScrollBarEnabled=true
+            isScrollbarFadingEnabled=false
+            scrollBarStyle=View.SCROLLBARS_INSIDE_INSET
+            addView(listHost,lp(-1,-2))
+        }
+        content.addView(scroll,lp(-1,-2))
+        val buttons=row().apply { gravity=Gravity.END; setPadding(0,dp(8),0,0) }
         val done=TvDialog.capsuleButton(this,"完成") { dialog.dismiss() }
         buttons.addView(done,lp(-2,-2))
         content.addView(buttons)
-        dialog=AlertDialog.Builder(this).setView(TvDialog.card(this,content)).create()
-        TvDialog.styleWindow(this,dialog)
+        dialog=TvDialog.dialog(this,TvDialog.card(this,content))
+        TvDialog.styleWindow(this,dialog,capPx=(resources.displayMetrics.heightPixels*0.84f).toInt()) {
+            moduleRows.firstOrNull()?.requestFocus()
+        }
         dialog.setOnDismissListener {
             // 关闭后重建页面，让顶部导航立刻反映新的显隐，并把焦点送回本项
             settingsFocusKey="导航模块"
             showCatalog()
         }
         dialog.show()
-        content.getChildAt(2)?.requestFocus()
     }
     private fun showEpisodePanel(anchor: View) {
         val data=detail ?: return
@@ -7489,6 +7590,7 @@ class MainActivity: Activity() {
         cancelRecovery(); cancelPrefetch(); mediaSession.deactivate(); tvTools.close()
         teardownVc2()
         main.removeCallbacks(menuLongRunnable); menuLongFired=false
+        cancelPendingUpDown()
         ffActive=false; outroSkipSeconds=0; outroTriggered=false
         releaseOutroShot()
         // 退出播放页：如果还压着过渡音量，先把状态清掉，别让下一次播放继承静音
@@ -7778,7 +7880,7 @@ class MainActivity: Activity() {
         // 收快传素材要关窗重开，靠 saverDraft 把已勾的带过去；用户主动关掉面板就丢弃——没按「轮播」不写配置。
         val draft=saverDraft ?: (if(stored.isEmpty()) own.map { it.name } else stored).toMutableSet()
         saverDraft=draft
-        var dialogRef: AlertDialog?=null
+        var dialogRef: Dialog?=null
         lateinit var scroll: ScrollView
         /** 所有素材卡，按网格顺序：网格是自己用行拼的，FocusFinder 在这种「行内 weight + 滚动容器」
          *  结构里经常搜不到下一行（实测按下键焦点直接丢失），所以最后统一手写四向焦点链。 */
@@ -8102,10 +8204,10 @@ class MainActivity: Activity() {
             }
         }
 
-        val dialog=AlertDialog.Builder(this).setView(TvDialog.card(this,content)).create()
+        val dialog=TvDialog.dialog(this,TvDialog.card(this,content))
         dialogRef=dialog
-        // 素材多时整块超出屏幕：styleWindow 会在 show 前把滚动区压到 80% 屏高，首帧就到位
-        TvDialog.styleWindow(this,dialog,widthDp=880,capPx=(resources.displayMetrics.heightPixels*0.8f).toInt()) {
+        // 素材多时整块超出屏幕：styleWindow 会在 show 前把滚动区压到 82% 屏高，首帧就到位
+        TvDialog.styleWindow(this,dialog,widthDp=880,capPx=(resources.displayMetrics.heightPixels*0.82f).toInt()) {
             // 面板可能是「长按预览完自动重开」的第二次实例，ScrollView 位置别沿用上次的余量，
             // 否则区块标题「已加入 · N 个」会挂在顶部被切一半（实测）
             scroll.scrollTo(0,0)
@@ -8212,7 +8314,7 @@ class MainActivity: Activity() {
                 setOnClickListener {
                     library.screensaverStyle=key
                     refreshSaverStyleSetting?.invoke()
-                    (it.tag as? AlertDialog)?.dismiss()
+                    (it.tag as? Dialog)?.dismiss()
                     Toast.makeText(this@MainActivity, L10n.trFmt("屏保画面：{0}",L10n.tr(name)),Toast.LENGTH_SHORT).show()
                     // 选了「我的素材」却一个素材都没有：直接把上传入口摆出来，别让用户对着提示干瞪眼
                     if(key=="custom" && saverMediaFiles().isEmpty() && quickTransferMedia().isEmpty()) {
@@ -8226,7 +8328,7 @@ class MainActivity: Activity() {
         }
         scroll.addView(row)
         content.addView(scroll)
-        val picker=AlertDialog.Builder(this).setView(TvDialog.card(this,content)).create()
+        val picker=TvDialog.dialog(this,TvDialog.card(this,content))
         cards.forEach { it.tag=picker }
         TvDialog.styleWindow(this,picker,widthDp=780)
         picker.setOnDismissListener { runCatching { anchor.requestFocus() } }
@@ -8948,7 +9050,7 @@ class MainActivity: Activity() {
         form.addView(errorText)
         form.addView(text("电脑端以 Clash 为例：开启「允许局域网连接 Allow LAN」，这里填电脑的局域网 IP 和混合代理端口。",12f,muted).apply { setPadding(0,dp(6),0,0) })
         val actions=row().apply { setPadding(0,dp(12),0,0) }
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: Dialog
         val enable=TvDialog.capsuleButton(this,"启用并保存",compact=true) { }
         val test=TvDialog.capsuleButton(this,"测试连接",compact=true) { }
         val scan=TvDialog.capsuleButton(this,"扫码填写",compact=true) { }
@@ -8964,7 +9066,7 @@ class MainActivity: Activity() {
         val content=column()
         content.addView(TvDialog.title(this,"网络代理"))
         content.addView(ScrollView(this).apply { addView(form) },lp(-1,0).apply { weight=1f })
-        dialog=AlertDialog.Builder(this).setView(TvDialog.card(this,content)).create()
+        dialog=TvDialog.dialog(this,TvDialog.card(this,content))
         TvDialog.styleWindow(this,dialog)
 
         fun readConfig(enabled: Boolean): AppProxy.Config {
@@ -9708,7 +9810,7 @@ class MainActivity: Activity() {
         }
         content.addView(status)
         val actions=row().apply { setPadding(0,dp(12),0,0) }
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: Dialog
         val scan=TvDialog.capsuleButton(this,"扫码填写") { }
         val test=TvDialog.capsuleButton(this,"立即检查") {
             if(XiaoAiAccess.uid.isBlank()) status.text="私钥  ${XiaoAiAccess.masked()}\n状态  先填私钥"
@@ -9725,7 +9827,7 @@ class MainActivity: Activity() {
         actions.addView(clear,lp(-2,-2).apply { rightMargin=dp(10) })
         actions.addView(close,lp(-2,-2))
         content.addView(actions)
-        dialog=AlertDialog.Builder(this).setView(TvDialog.card(this,content)).create()
+        dialog=TvDialog.dialog(this,TvDialog.card(this,content))
         TvDialog.styleWindow(this,dialog,widthDp=520)
         scan.setOnClickListener {
             tvTools.phoneForm(scan,PhoneForm(
@@ -9978,9 +10080,10 @@ class MainActivity: Activity() {
         if(handleCatalogUp(event)) return true
         if(screen=="player") {
             val key=event.keyCode
-            if(key==KeyEvent.KEYCODE_BACK) { if(event.action==KeyEvent.ACTION_UP) goBack(); return true }
+            if(key==KeyEvent.KEYCODE_BACK) { cancelPendingUpDown(); if(event.action==KeyEvent.ACTION_UP) goBack(); return true }
             // 菜单键：短按执行「菜单键行为」设置的动作（抬起时触发），长按 500ms 呼出播放快捷面板
             if(key==KeyEvent.KEYCODE_MENU) {
+                cancelPendingUpDown()
                 if(event.action==KeyEvent.ACTION_DOWN) {
                     if(event.repeatCount==0 && !playError) { menuLongFired=false; main.postDelayed(menuLongRunnable,500) }
                 } else if(event.action==KeyEvent.ACTION_UP) {
@@ -9998,10 +10101,12 @@ class MainActivity: Activity() {
             }
             // 自动重试转圈时：确认键打断并切到手动面板；其余键忽略，避免误触切集。
             if(playError && autoRecovery) {
+                cancelPendingUpDown()
                 if((key==KeyEvent.KEYCODE_DPAD_CENTER || key==KeyEvent.KEYCODE_ENTER) && event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) stopAutoRecoveryAndShowPanel()
                 return true
             }
             if(key in listOf(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,KeyEvent.KEYCODE_MEDIA_PLAY,KeyEvent.KEYCODE_MEDIA_PAUSE,KeyEvent.KEYCODE_MEDIA_NEXT,KeyEvent.KEYCODE_MEDIA_PREVIOUS,KeyEvent.KEYCODE_MEDIA_STOP,KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,KeyEvent.KEYCODE_MEDIA_REWIND)) {
+                cancelPendingUpDown()
                 if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) when(key) {
                     KeyEvent.KEYCODE_MEDIA_PLAY -> requestPlayback(true)
                     KeyEvent.KEYCODE_MEDIA_PAUSE -> requestPlayback(false)
@@ -10018,11 +10123,11 @@ class MainActivity: Activity() {
                 if(key in listOf(KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN)) {
                     if(key==KeyEvent.KEYCODE_DPAD_RIGHT && event.action==KeyEvent.ACTION_UP) { stopFastForward(); return true }
                     if(event.action==KeyEvent.ACTION_DOWN) when(key) {
-                        KeyEvent.KEYCODE_DPAD_LEFT -> seek(-1,event.repeatCount)
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> if(event.repeatCount==0) seek(1,0) else startFastForward()
-                        KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> if(event.repeatCount==0) togglePlayback()
-                        KeyEvent.KEYCODE_DPAD_DOWN -> if(event.repeatCount==0) { if(extras.dpadUpDownAction==PlaybackExtras.UPDOWN_SWITCH) skipEpisode(1) else showEpisodePanel(hud) }
-                        KeyEvent.KEYCODE_DPAD_UP -> if(event.repeatCount==0) { if(extras.dpadUpDownAction==PlaybackExtras.UPDOWN_SWITCH) skipEpisode(-1) else showPanel() }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> { cancelPendingUpDown(); seek(-1,event.repeatCount) }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> { cancelPendingUpDown(); if(event.repeatCount==0) seek(1,0) else startFastForward() }
+                        KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> if(event.repeatCount==0) { cancelPendingUpDown(); togglePlayback() }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> if(event.repeatCount==0) handlePlayerUpDown(key)
+                        KeyEvent.KEYCODE_DPAD_UP -> if(event.repeatCount==0) handlePlayerUpDown(key)
                         else -> showHud()
                     }
                     return true
@@ -10073,7 +10178,7 @@ class MainActivity: Activity() {
     }
     override fun onPause() {
         updater.pause()
-        foreground=false; main.removeCallbacks(tick); cancelRecovery(); cancelPrefetch(); mediaSession.deactivate()
+        foreground=false; main.removeCallbacks(tick); cancelRecovery(); cancelPrefetch(); cancelPendingUpDown(); mediaSession.deactivate()
         genrePicker?.dismiss()
         main.removeCallbacks(screensaverCheck); dismissScreensaver()
         sleepTimer.cancel(); favoriteMonitor.stop(); detailAutoplay=false; requestedAutoplay=false; pausedForLifecycle=true

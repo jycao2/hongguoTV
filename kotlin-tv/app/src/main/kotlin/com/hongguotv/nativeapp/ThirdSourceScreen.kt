@@ -2,7 +2,7 @@
 package com.hongguotv.nativeapp
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Handler
@@ -158,6 +158,30 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
     private var searchLoading = false
     private var searchLoadingMore = false
     private var searchRequested = false
+    // 三方片源播放态：遥控 ↑↓ 双击切换上一集/下一集，单按延迟展开控制层
+    private val playDoubleTapMs = 400L
+    private var pendingPlayUpDownKey = 0
+    private var pendingPlayUpDownAt = 0L
+    private val pendingPlayUpDownRun = Runnable {
+        pendingPlayUpDownKey = 0
+        if(mode == Mode.PLAY && !overlayVisible) showOverlay()
+    }
+    private fun cancelPendingPlayUpDown() {
+        pendingPlayUpDownKey = 0
+        main.removeCallbacks(pendingPlayUpDownRun)
+    }
+    private fun handlePlayUpDown(key: Int) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if(pendingPlayUpDownKey == key && now - pendingPlayUpDownAt <= playDoubleTapMs) {
+            cancelPendingPlayUpDown()
+            jumpEpisode(if(key == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1)
+            return
+        }
+        cancelPendingPlayUpDown()
+        pendingPlayUpDownKey = key
+        pendingPlayUpDownAt = now
+        main.postDelayed(pendingPlayUpDownRun, playDoubleTapMs)
+    }
     /** 「一句话开播」待办关键字：搜索结果第一条到达就起播，只消费一次。 */
     private var watchPending: String? = null
     /** 待办里说清的集号（1 起），0 表示没说，按续播逻辑走。 */
@@ -400,15 +424,24 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
             return false   // 控制层内其余按键走原生焦点导航
         }
         return when(key) {
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER ->
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                cancelPendingPlayUpDown()
                 if(overlayVisible) { togglePlay(); true } else { showOverlay(); true }
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU -> {
+            }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if(!overlayVisible) {
+                    if(event.repeatCount == 0) handlePlayUpDown(key)
+                    true
+                } else false
+            }
+            KeyEvent.KEYCODE_MENU -> {
+                cancelPendingPlayUpDown()
                 if(!overlayVisible) { showOverlay(); true } else false
             }
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> { togglePlay(); true }
-            KeyEvent.KEYCODE_MEDIA_NEXT -> { jumpEpisode(1); true }
-            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { jumpEpisode(-1); true }
-            KeyEvent.KEYCODE_MEDIA_STOP -> { saveProgressNow(); mode = Mode.DETAIL; releasePlayback(); rebuild(); true }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> { cancelPendingPlayUpDown(); togglePlay(); true }
+            KeyEvent.KEYCODE_MEDIA_NEXT -> { cancelPendingPlayUpDown(); jumpEpisode(1); true }
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { cancelPendingPlayUpDown(); jumpEpisode(-1); true }
+            KeyEvent.KEYCODE_MEDIA_STOP -> { cancelPendingPlayUpDown(); saveProgressNow(); mode = Mode.DETAIL; releasePlayback(); rebuild(); true }
             else -> false
         }
     }
@@ -1297,7 +1330,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
         val cols = 5
         val buttons = mutableListOf<TextView>()
         val grid = column()
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: Dialog
         options.chunked(cols).forEach { chunk ->
             val line = row()
             chunk.forEach { option ->
@@ -1328,7 +1361,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
             gravity = Gravity.END; setPadding(0, dp(14), 0, 0)
             addView(cancel, lp(-2, -2))
         })
-        dialog = AlertDialog.Builder(activity).setView(TvDialog.card(activity, content)).create()
+        dialog = TvDialog.dialog(activity, TvDialog.card(activity, content))
         // 末行按 ↓ 落到「取消」，避免焦点困在网格里
         buttons.forEach { button -> if(button.nextFocusDownId == button.id) button.nextFocusDownId = cancel.id }
         TvDialog.styleWindow(activity, dialog, widthDp = 680) {
@@ -1682,7 +1715,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
         form.addView(errorText)
         form.addView(text("可用电视输入法/USB 键盘输入，或点「扫码填写」用手机输入。", 12f, muted).apply { setPadding(0, dp(6), 0, 0) })
         val actions = row().apply { setPadding(0, dp(12), 0, 0) }
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: Dialog
         val save = TvDialog.capsuleButton(activity, "保存并探活") { }
         val scan = TvDialog.capsuleButton(activity, "扫码填写") { }
         val cancel = TvDialog.capsuleButton(activity, "取消") { dialog.dismiss() }
@@ -1694,7 +1727,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
         content.addView(TvDialog.title(activity, "添加片源"))
         content.addView(ScrollView(activity).apply { addView(form) }, lp(-1, 0).apply { weight = 1f })
 
-        dialog = AlertDialog.Builder(activity).setView(TvDialog.card(activity, content)).create()
+        dialog = TvDialog.dialog(activity, TvDialog.card(activity, content))
         TvDialog.styleWindow(activity, dialog)
         save.setOnClickListener {
             val name = nameEdit.text.toString().trim()
@@ -1759,7 +1792,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
         form.addView(urlEdit); form.addView(errorText)
         form.addView(text("支持 CMS JSON（type=1）与 XML（type=0）源，自动跳过 spider jar（type=3）与 JS/app 源（type=4）。", 12f, muted).apply { setPadding(0, dp(6), 0, 0) })
         val actions = row().apply { setPadding(0, dp(12), 0, 0) }
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: Dialog
         val parse = TvDialog.capsuleButton(activity, "解析") { }
         val scan = TvDialog.capsuleButton(activity, "扫码填写") { }
         val cancel = TvDialog.capsuleButton(activity, "取消") { dialog.dismiss() }
@@ -1771,7 +1804,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
         content.addView(TvDialog.title(activity, "一键导入 TVBox 配置"))
         content.addView(ScrollView(activity).apply { addView(form) }, lp(-1, 0).apply { weight = 1f })
 
-        dialog = AlertDialog.Builder(activity).setView(TvDialog.card(activity, content)).create()
+        dialog = TvDialog.dialog(activity, TvDialog.card(activity, content))
         TvDialog.styleWindow(activity, dialog)
         fun runParse(rawUrl: String) {
             val url = rawUrl.trim()
@@ -1822,7 +1855,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
         val touched = BooleanArray(candidates.size) { false }
         val checkViews = arrayOfNulls<TextView>(candidates.size)
         val statusViews = arrayOfNulls<TextView>(candidates.size)
-        lateinit var dialog: AlertDialog
+        lateinit var dialog: Dialog
         val listContent = column().apply { setPadding(dp(8), dp(4), dp(8), dp(8)) }
         fun paintCheck(index: Int) {
             val view = checkViews[index] ?: return
@@ -1867,7 +1900,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
         actions.addView(cancel, lp(-2, -2).apply { rightMargin = dp(10) })
         actions.addView(importButton, lp(-2, -2))
         content.addView(actions)
-        dialog = AlertDialog.Builder(activity).setView(TvDialog.card(activity, content)).create()
+        dialog = TvDialog.dialog(activity, TvDialog.card(activity, content))
         TvDialog.styleWindow(activity, dialog)
         // 末行按 ↓ 落到「导入所选」，避免焦点困在清单里
         rows.lastOrNull()?.let { last ->
@@ -2697,6 +2730,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
         // 缓冲看门狗：打开任何一集都启动，长时间卡在缓冲时自动换线路/换源
         stallSeconds = 0
         main.removeCallbacks(stallTick)
+        cancelPendingPlayUpDown()
         main.postDelayed(stallTick, 1_000L)
     }
 
@@ -3353,6 +3387,7 @@ class ThirdSourceScreen(private val activity: Activity, private val rebuild: () 
     private fun releasePlayback() {
         main.removeCallbacks(saveRun); main.removeCallbacks(hideOverlayRun); main.removeCallbacks(uiTick); main.removeCallbacks(outroTick)
         main.removeCallbacks(stallTick)
+        cancelPendingPlayUpDown()
         stallSeconds = 0; sourceSwitchInFlight = false
         scrubbing = false; main.removeCallbacks(scrubTick)
         outroTriggered = false

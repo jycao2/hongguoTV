@@ -4,6 +4,7 @@ package com.hongguotv.nativeapp
 import com.hongguotv.core.L10n
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -122,9 +123,7 @@ class NasScreen(private val activity: Activity, private val tvTools: TvTools) {
         content.addView(label("账号密码仅存本机，不随本地备份导出。建议填写后自行加密 NAS 访问。", 11f, TvStyle.muted)
             .apply { setPadding(0, dp(8), 0, 0); gravity = Gravity.START })
 
-        val dialog = AlertDialog.Builder(activity).setView(TvDialog.card(activity, content)).create()
-        // 窗口 560dp：卡片内宽 504dp，输入框约 380dp（原 438dp），比旧版收窄一截
-        TvDialog.styleWindow(activity, dialog, widthDp = 560)
+        val dialog = TvDialog.dialog(activity, TvDialog.card(activity, content))
 
         // 自定义底部按钮
         val actionRow = LinearLayout(activity).apply {
@@ -180,15 +179,15 @@ class NasScreen(private val activity: Activity, private val tvTools: TvTools) {
             main.post { showBrowser(parent, conn) }
         })
 
-        // 按钮放进内容卡片：show 之前 window decor 里拿不到 content 容器，会静默丢失
+        // 按钮放进内容卡片后再做 styleWindow 测高，超屏自动滚动不裁切底部按钮
         actionRow.setPadding(0, dp(10), 0, 0)
         content.addView(actionRow)
-        // 标题只保留卡片内那颗：自定义视图弹窗上 setTitle 会显示在卡片外面，造成双标题
+        TvDialog.styleWindow(activity, dialog, widthDp = 560)
         dialog.show()
     }
 
     /** 管理连接：列出全部连接，可进入编辑或删除（删除有二次确认）。 */
-    private var manageDialog: AlertDialog? = null
+    private var manageDialog: Dialog? = null
     private fun showManageDialog(parent: LinearLayout) {
         val content = column()
         content.addView(TvDialog.title(activity, "管理连接"))
@@ -237,7 +236,7 @@ class NasScreen(private val activity: Activity, private val tvTools: TvTools) {
         content.addView(button("关闭", false) { manageDialog?.dismiss() }.apply {
             (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(10)
         })
-        val dialog = AlertDialog.Builder(activity).setView(TvDialog.card(activity, content)).create()
+        val dialog = TvDialog.dialog(activity, TvDialog.card(activity, content))
         manageDialog = dialog
         TvDialog.styleWindow(activity, dialog, widthDp = 560) {
             (listHost.getChildAt(0) as? ViewGroup)?.let { row ->
@@ -524,7 +523,7 @@ class NasScreen(private val activity: Activity, private val tvTools: TvTools) {
             content.addView(buildEpisodeGrid(dated, item, conn))
         }
 
-        val dialog = AlertDialog.Builder(activity).setView(TvDialog.card(activity, content)).create()
+        val dialog = TvDialog.dialog(activity, TvDialog.card(activity, content))
         TvDialog.styleWindow(activity, dialog, widthDp = 660)
         dialog.show()
     }

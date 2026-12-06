@@ -3,7 +3,7 @@ package com.hongguotv.nativeapp
 
 import com.hongguotv.core.L10n
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -48,7 +48,7 @@ import java.util.concurrent.Executors
 class TvTools(private val activity: Activity) {
     private val main=Handler(Looper.getMainLooper())
     private val worker=Executors.newSingleThreadExecutor()
-    private var dialog: AlertDialog?=null
+    private var dialog: Dialog?=null
     val showing: Boolean get()=dialog?.isShowing==true
     private var phone: java.io.Closeable?=null
     private fun dp(value: Int)=(value*activity.resources.displayMetrics.density).toInt()
@@ -160,7 +160,7 @@ class TvTools(private val activity: Activity) {
     private fun askOnMain(title: String,message: String,timeoutSeconds: Long=120L): Boolean {
         val latch=java.util.concurrent.CountDownLatch(1)
         val approved=java.util.concurrent.atomic.AtomicBoolean(false)
-        val shown=java.util.concurrent.atomic.AtomicReference<AlertDialog?>()
+        val shown=java.util.concurrent.atomic.AtomicReference<Dialog?>()
         main.post {
             val next=TvDialog.confirm(activity,title,message) { approved.set(true) }
             next.setOnDismissListener { latch.countDown() }
@@ -178,7 +178,7 @@ class TvTools(private val activity: Activity) {
      */
     private fun labelLive(value: String,size: Float=17f)=LocalizedTextView(activity).apply { text=value; textSize=size; setTextColor(TvStyle.text); setPadding(dp(8),dp(4),dp(8),dp(4)) }
     private fun column()=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(4),dp(16),dp(8)) }
-    private fun open(next: AlertDialog,anchor: View?,fullscreen: Boolean=false,onDismiss: (()->Unit)?=null) {
+    private fun open(next: Dialog,anchor: View?,fullscreen: Boolean=false,onDismiss: (()->Unit)?=null) {
         dialog?.dismiss(); dialog=next
         next.setOnDismissListener { if(dialog===next) { phone?.close(); phone=null; dialog=null }; if(anchor?.isAttachedToWindow==true) anchor.requestFocus(); onDismiss?.invoke() }
         if(fullscreen) {
@@ -212,7 +212,7 @@ class TvTools(private val activity: Activity) {
             val row=LinearLayout(activity)
             keys.forEach { key ->
                 val button=Button(activity).apply {
-                    id=View.generateViewId(); text=key; minHeight=dp(48)
+                    id=View.generateViewId(); text=key; minHeight=dp(40)
                     textSize=15f
                     background=GradientDrawable().apply {
                         setColor(TvStyle.surface)
@@ -235,9 +235,7 @@ class TvTools(private val activity: Activity) {
             }
             content.addView(row)
         }
-        val dialog=AlertDialog.Builder(activity).setView(TvDialog.card(activity,content)).create()
-        // 键盘按钮是 weight 横排，自然测宽会把按钮量成 0 宽，必须固定宽度
-        TvDialog.styleWindow(activity,dialog,widthDp=300)
+        val dialog=TvDialog.dialog(activity,TvDialog.card(activity,content))
         dialog.setOnKeyListener { _,key,event ->
             when {
                 key in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> { if(event.action==KeyEvent.ACTION_DOWN) digit((key-KeyEvent.KEYCODE_0).toString()); true }
@@ -248,7 +246,7 @@ class TvTools(private val activity: Activity) {
         val actions=LinearLayout(activity).apply {
             orientation=LinearLayout.HORIZONTAL
             gravity=Gravity.END
-            setPadding(0,dp(14),0,0)
+            setPadding(0,dp(10),0,0)
         }
         val cancel=TvDialog.capsuleButton(activity,"取消") { dialog.dismiss() }
         val locate=TvDialog.capsuleButton(activity,"定位") {
@@ -259,6 +257,8 @@ class TvTools(private val activity: Activity) {
         actions.addView(cancel,LinearLayout.LayoutParams(-2,-2).apply { rightMargin=dp(12) })
         actions.addView(locate,LinearLayout.LayoutParams(-2,-2))
         content.addView(actions)
+        // 键盘按钮是 weight 横排，自然测宽会把按钮量成 0 宽，必须固定宽度；且必须在追加底部操作行之后测量高度
+        TvDialog.styleWindow(activity,dialog,widthDp=300)
         open(dialog,anchor)
         buttons.forEachIndexed { i,button ->
             button.nextFocusLeftId=buttons[if(i%3==0) i else i-1].id
@@ -278,7 +278,7 @@ class TvTools(private val activity: Activity) {
         if(address==null) { info("手机填写","请让电视和手机连接同一局域网（Wi-Fi 或有线网络）后重试。",anchor); return }
         val content=column(); content.addView(TvDialog.title(activity,form.heading))
         val status=label("正在生成二维码…"); content.addView(status)
-        val dialog=AlertDialog.Builder(activity).setView(TvDialog.card(activity,content)).create()
+        val dialog=TvDialog.dialog(activity,TvDialog.card(activity,content))
         // 二维码 + weight 文字列：自然测宽量不出文字列（0 宽消失），必须固定宽度
         TvDialog.styleWindow(activity,dialog,widthDp=440)
         open(dialog,anchor)
@@ -301,7 +301,7 @@ class TvTools(private val activity: Activity) {
         if(address==null) { info("源配置导入/导出","请让电视和手机连接同一局域网后重试。",anchor); return }
         val content=column(); content.addView(TvDialog.title(activity,"源配置导入/导出"))
         val status=label("正在生成二维码…"); content.addView(status)
-        val dialog=AlertDialog.Builder(activity).setView(TvDialog.card(activity,content)).create()
+        val dialog=TvDialog.dialog(activity,TvDialog.card(activity,content))
         // 二维码 + weight 文字列：必须固定宽度（同 phoneForm）
         TvDialog.styleWindow(activity,dialog,widthDp=440)
         open(dialog,anchor)
@@ -325,7 +325,7 @@ class TvTools(private val activity: Activity) {
         if(address==null) { info("崩溃日志导出","请让电视和手机连接同一局域网后重试。",anchor); return }
         val content=column(); content.addView(TvDialog.title(activity,"崩溃日志导出"))
         val status=label("正在生成二维码…"); content.addView(status)
-        val dialog=AlertDialog.Builder(activity).setView(TvDialog.card(activity,content)).create()
+        val dialog=TvDialog.dialog(activity,TvDialog.card(activity,content))
         TvDialog.styleWindow(activity,dialog,widthDp=440)
         open(dialog,anchor)
         worker.execute {
@@ -348,7 +348,7 @@ class TvTools(private val activity: Activity) {
         if(address==null) { info("备份与恢复","请让电视和手机连接同一局域网后重试。",anchor); return }
         val content=column(); content.addView(TvDialog.title(activity,"手机备份与恢复"))
         val status=label("正在生成二维码…"); content.addView(status)
-        val dialog=AlertDialog.Builder(activity).setView(TvDialog.card(activity,content)).create()
+        val dialog=TvDialog.dialog(activity,TvDialog.card(activity,content))
         // 二维码 + weight 文字列：必须固定宽度（同 phoneForm）
         TvDialog.styleWindow(activity,dialog,widthDp=440)
         open(dialog,anchor)
@@ -361,18 +361,18 @@ class TvTools(private val activity: Activity) {
                     preview.addView(TvDialog.title(activity,"确认恢复本机记录"))
                     preview.addView(label("备份含 ${data.favorites.size} 部收藏、${data.history.size} 条观看记录、${data.searches.size} 条搜索、${data.later.size} 部稍后看、${data.hidden.size} 部已隐藏推荐。\n\n收藏合并，观看位置以较新的记录为准；已有收藏优先保留（最多 500 部），历史保留最近 200 条。",16f))
                     val settings=CheckBox(activity).apply { text="同时恢复播放设置和内容分类"; isChecked=false; setTextColor(TvStyle.text) }; preview.addView(settings)
-                    val confirmDialog=AlertDialog.Builder(activity).setView(TvDialog.card(activity,preview)).create()
-                    TvDialog.styleWindow(activity,confirmDialog)
+                    val confirmDialog=TvDialog.dialog(activity,TvDialog.card(activity,preview))
                     val actions=LinearLayout(activity).apply {
                         orientation=LinearLayout.HORIZONTAL
                         gravity=Gravity.END
-                        setPadding(0,dp(14),0,0)
+                        setPadding(0,dp(12),0,0)
                     }
                     val cancel=TvDialog.capsuleButton(activity,"取消") { confirmDialog.dismiss() }
                     val ok=TvDialog.capsuleButton(activity,"合并恢复") { confirmDialog.dismiss(); restore(data,settings.isChecked) }
                     actions.addView(cancel,LinearLayout.LayoutParams(-2,-2).apply { rightMargin=dp(12) })
                     actions.addView(ok,LinearLayout.LayoutParams(-2,-2))
                     preview.addView(actions)
+                    TvDialog.styleWindow(activity,confirmDialog)
                     open(confirmDialog,anchor); cancel.requestFocus()
                 } },{ main.post { if(this@TvTools.dialog===dialog) { content.removeAllViews(); content.addView(label("二维码已过期，请关闭后重新打开。")) } } })
                 main.post {
@@ -390,7 +390,7 @@ class TvTools(private val activity: Activity) {
         if(address==null) { info("自定义背景","请让电视和手机连接同一无线网后重试。",anchor); return }
         val content=column(); content.addView(TvDialog.title(activity,"自定义背景"))
         val status=label("正在生成二维码…"); content.addView(status)
-        val dialog=AlertDialog.Builder(activity).setView(TvDialog.card(activity,content)).create()
+        val dialog=TvDialog.dialog(activity,TvDialog.card(activity,content))
         // 二维码 + weight 文字列：必须固定宽度（同 phoneForm）
         TvDialog.styleWindow(activity,dialog,widthDp=440)
         open(dialog,anchor)
@@ -414,7 +414,7 @@ class TvTools(private val activity: Activity) {
         if(address==null) { info("手机快传","请让电视和手机连接同一局域网（Wi-Fi 或有线网络）后重试。",anchor); return }
         val content=column(); content.addView(TvDialog.title(activity,"手机快传"))
         val status=label("正在生成二维码…").apply { isFocusable=true }; content.addView(status)
-        val dialog=AlertDialog.Builder(activity).setView(TvDialog.card(activity,content)).create()
+        val dialog=TvDialog.dialog(activity,TvDialog.card(activity,content))
         // 二维码 + weight 文字列：必须固定宽度（同 phoneForm）
         TvDialog.styleWindow(activity,dialog,widthDp=440)
         var views: QuickViews?=null
@@ -545,7 +545,7 @@ class TvTools(private val activity: Activity) {
         root.addView(info,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
         // 底部操作条：左提示、右按钮，压在全屏图上
         val actions=LinearLayout(activity).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(dp(20),dp(8),dp(20),dp(12)) }
-        lateinit var next: AlertDialog
+        lateinit var next: Dialog
         val close=TvDialog.capsuleButton(activity,"关闭") { next.dismiss() }
         val set=TvDialog.capsuleButton(activity,"设为电视背景") { next.dismiss(); onSetBackdrop() }
         close.id=View.generateViewId(); set.id=View.generateViewId()
@@ -554,7 +554,7 @@ class TvTools(private val activity: Activity) {
         actions.addView(close,LinearLayout.LayoutParams(-2,-2).apply { rightMargin=dp(12) })
         actions.addView(set,LinearLayout.LayoutParams(-2,-2))
         root.addView(actions,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
-        next=AlertDialog.Builder(activity).setView(root).create()
+        next=Dialog(activity,android.R.style.Theme_Black_NoTitleBar_Fullscreen).apply { setContentView(root) }
         val chrome=toggleChrome(next,info,actions,onShow={ close.requestFocus() })
         root.setOnClickListener { chrome(info.visibility!=View.VISIBLE) }
         open(next,anchor,fullscreen=true)
@@ -580,7 +580,7 @@ class TvTools(private val activity: Activity) {
         root.addView(info,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
         val hint=fullscreenHint("确认键暂停 / 继续 · 返回键退出")
         root.addView(hint,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
-        val next=AlertDialog.Builder(activity).setView(root).create()
+        val next=Dialog(activity,android.R.style.Theme_Black_NoTitleBar_Fullscreen).apply { setContentView(root) }
         val player=ExoPlayer.Builder(activity).build()
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
         player.prepare(); player.playWhenReady=true
@@ -604,7 +604,7 @@ class TvTools(private val activity: Activity) {
      * 确认键在浮层隐藏时唤出（[onCenterVisible] 处理浮层显示时的确认键），
      * 返回键先收起浮层、再按才退出。返回 (visible)->Unit 供点击画面时切换。
      */
-    private fun toggleChrome(dialog: AlertDialog,vararg layers: View,
+    private fun toggleChrome(dialog: Dialog,vararg layers: View,
         onCenterVisible: (()->Boolean)?=null,onMediaKey: (()->Boolean)?=null,onShow: (()->Unit)?=null): (Boolean)->Unit {
         layers.forEach { it.visibility=View.GONE }
         var visible=false
@@ -688,7 +688,7 @@ class TvTools(private val activity: Activity) {
     fun quickFiles(anchor: View?,onPrimary: (File,TransferKind)->Unit,onTransfer: ()->Unit,onClose: ()->Unit={}) {
         val content=column(); content.addView(TvDialog.title(activity,"快传文件"))
         val status=label("正在读取…"); content.addView(status)
-        val dialog=AlertDialog.Builder(activity).setView(TvDialog.card(activity,content)).create()
+        val dialog=TvDialog.dialog(activity,TvDialog.card(activity,content))
         TvDialog.styleWindow(activity,dialog,widthDp=520)
         open(dialog,anchor,onDismiss=onClose)
         val directories=quickDirectories()
@@ -702,7 +702,7 @@ class TvTools(private val activity: Activity) {
         }
     }
     private fun paintQuickFiles(
-        dialog: AlertDialog,
+        dialog: Dialog,
         content: LinearLayout,
         directories: List<File>,
         initial: List<ReceivedFile>,
@@ -777,7 +777,8 @@ class TvTools(private val activity: Activity) {
             }
             list.adapter=adapter
             adapter.submit(if(filter==null) all else all.filter { it.kind==filter })
-            content.addView(list,LinearLayout.LayoutParams(-1,dp(290)))
+            val listH=minOf(dp(250),(activity.resources.displayMetrics.heightPixels*0.44f).toInt()).coerceAtLeast(dp(140))
+            content.addView(list,LinearLayout.LayoutParams(-1,listH))
             val footer=LinearLayout(activity).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(0,dp(10),0,0) }
             footer.addView(label("确认 = 安装 / 预览 · 右移到「删除」",12f).apply { setTextColor(TvStyle.muted) },LinearLayout.LayoutParams(0,-2,1f))
             val clear=TvDialog.capsuleButton(activity,"清空全部") {

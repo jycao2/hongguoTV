@@ -1,7 +1,7 @@
 package com.hongguotv.nativeapp
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
@@ -42,7 +42,7 @@ class PhoneRemoteSession(
     private val onClosed: () -> Unit
 ) : Closeable {
     private val main = Handler(Looper.getMainLooper())
-    private var dialog: AlertDialog? = null
+    private var dialog: Dialog? = null
     private var status: TextView? = null
     private var closed = false
 
@@ -110,7 +110,7 @@ class PhoneRemoteSession(
         }
         content.addView(tool, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
 
-        val window = AlertDialog.Builder(activity).setView(TvDialog.card(activity, content)).create()
+        val window = TvDialog.dialog(activity, TvDialog.card(activity, content))
         // 必须显式宽度：行里是「二维码 + weight 文字列」，自然测宽把文字列量成 0 宽（文字消失、弹窗虚高）
         TvDialog.styleWindow(activity, window, widthDp = 440)
         window.setOnDismissListener {
@@ -139,7 +139,7 @@ class PhoneRemoteSession(
             label("打开后扫本页遥控二维码连接，需与电视同一 Wi-Fi。", 13f).apply { setTextColor(TvStyle.muted) },
             TvDialog.urlLabel(activity, toolUrl)
         ))
-        val window = AlertDialog.Builder(activity).setView(TvDialog.card(activity, content)).create()
+        val window = TvDialog.dialog(activity, TvDialog.card(activity, content))
         TvDialog.styleWindow(activity, window, widthDp = 440)
         window.show()
     }
