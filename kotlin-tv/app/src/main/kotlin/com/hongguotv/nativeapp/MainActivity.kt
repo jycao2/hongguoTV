@@ -2098,6 +2098,20 @@ class MainActivity: Activity() {
             else -> FOOTER_END
         }
         body.addView(recycler,lp(-1,0).apply { weight=1f })
+        if(localCatalog()) {
+            // 我的-最近观看/收藏：容器只剩一行卡的高度时，按剩余高度反算海报上限，
+            // 保证「海报 + 两行标题 + 进度行」整块放得下（issue #50 第 4 条）。
+            recycler.post {
+                val h=recycler.height
+                if(h>0 && adapter.posterCap==Int.MAX_VALUE) {
+                    val probe=text("测\n测",14f).apply { includeFontPadding=true; maxLines=2; setPadding(dp(3),dp(7),dp(3),0) }
+                    probe.measure(View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+                    val reserved=probe.measuredHeight+dp(19)+dp(4+9+10)
+                    val cap=h-reserved
+                    if(cap>=dp(110)) { adapter.posterCap=cap; adapter.notifyDataSetChanged() }
+                }
+            }
+        }
         nav.forEach {
             it.nextFocusDownId=segmentFirst?.id ?: when {
                 tab==2 -> (when { newRelease -> newReleaseBack ?: newReleaseWindowButton ?: rankRefresh; aiCatalog -> aiBack ?: aiGenreButton ?: rankRefresh; else -> newReleaseEntry ?: aiEntry ?: rankSwitch ?: rankRefresh })?.id ?: recycler.id
@@ -2395,6 +2409,10 @@ class MainActivity: Activity() {
         var boundId=""
     }
     private inner class CatalogAdapter(val displayed: MutableList<Series>,val cols: Int): RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        /** 海报高度上限：由页面「剩余可用高度」反算，保证海报+两行标题+进度行一定放得下。
+         *  4K/大字号的电视上，顶部有「正在看」大卡时，只剩一行卡的空间，原来按列宽算出来的海报
+         *  会把底部进度行顶出容器（issue #50 第 4 条）。 */
+        var posterCap=Int.MAX_VALUE
         var footer=FOOTER_NONE
         /** 分节标题：key 为 adapter 位置；仅最近观看页的本机/云端双区使用，其余页面为空。 */
         var headers: Map<Int,String> = emptyMap()
@@ -2476,7 +2494,10 @@ class MainActivity: Activity() {
             val artwork=object: FrameLayout(this@MainActivity) {
                 override fun onMeasure(widthMeasureSpec: Int,heightMeasureSpec: Int) {
                     val w=MeasureSpec.getSize(widthMeasureSpec)
-                    super.onMeasure(widthMeasureSpec,MeasureSpec.makeMeasureSpec((w/TvStyle.POSTER_ASPECT).toInt(),MeasureSpec.EXACTLY))
+                    // 列宽算出的海报高度若放不下（容器矮、只有一个屏的卡），按上限压矮，别让进度行被切
+                    val want=(w/TvStyle.POSTER_ASPECT).toInt()
+                    val h=if(posterCap==Int.MAX_VALUE) want else minOf(want,posterCap)
+                    super.onMeasure(widthMeasureSpec,MeasureSpec.makeMeasureSpec(h,MeasureSpec.EXACTLY))
                 }
             }
             val image=ImageView(this@MainActivity).apply { scaleType=ImageView.ScaleType.CENTER_CROP; importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
