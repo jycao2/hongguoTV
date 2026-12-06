@@ -2028,7 +2028,7 @@ class MainActivity: Activity() {
             if(focusType) typeButtons[library.contentType]?.requestFocus() else if(focusFilter && favoriteFilterButtons.isNotEmpty()) favoriteFilterButtons[favoriteFilterFocus.coerceIn(0,favoriteFilterButtons.size-1)].requestFocus() else if(collectionBack!=null && !focusNav) collectionBack?.requestFocus() else nav[tab].requestFocus()
             return
         }
-        val adapter=CatalogAdapter(displayed,cols)
+        val adapter=CatalogAdapter(displayed,cols,localCatalog())
         if(historyMore) { adapter.morePos=localCount+(if(localCount>0) 1 else 0); adapter.moreTotal=localTotal }
         if(cloudRows.isNotEmpty()) {
             adapter.cloudRows=cloudRows
@@ -2106,7 +2106,8 @@ class MainActivity: Activity() {
                 if(h>0 && adapter.posterCap==Int.MAX_VALUE) {
                     val probe=text("测\n测",14f).apply { includeFontPadding=true; maxLines=2; setPadding(dp(3),dp(7),dp(3),0) }
                     probe.measure(View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
-                    val reserved=probe.measuredHeight+dp(19)+dp(4+9+10)
+                    // 叠加版式下进度行在海报里，不再占卡片高度，预留里要把它去掉
+                    val reserved=probe.measuredHeight+(if(adapter.overlayBadge) 0 else dp(19))+dp(4+9+10)
                     val cap=h-reserved
                     if(cap>=dp(110)) { adapter.posterCap=cap; adapter.notifyDataSetChanged() }
                 }
@@ -2408,7 +2409,9 @@ class MainActivity: Activity() {
     private inner class CardHolder(val card: LinearLayout,val artwork: FrameLayout,val image: ImageView,val rank: TextView,val title: TextView,val badge: TextView,val updateTag: TextView): RecyclerView.ViewHolder(card) {
         var boundId=""
     }
-    private inner class CatalogAdapter(val displayed: MutableList<Series>,val cols: Int): RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    private inner class CatalogAdapter(val displayed: MutableList<Series>,val cols: Int,
+                                       /** 我的-最近观看/收藏：进度行叠在海报底部，不占卡片高度（issue #50 第 4 条）。 */
+                                       val overlayBadge: Boolean=false): RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         /** 海报高度上限：由页面「剩余可用高度」反算，保证海报+两行标题+进度行一定放得下。
          *  4K/大字号的电视上，顶部有「正在看」大卡时，只剩一行卡的空间，原来按列宽算出来的海报
          *  会把底部进度行顶出容器（issue #50 第 4 条）。 */
@@ -2511,10 +2514,16 @@ class MainActivity: Activity() {
             val title=text("测\n测",14f).apply { gravity=Gravity.TOP; includeFontPadding=true; maxLines=2; ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),dp(7),dp(3),0) }
             title.measure(View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
             val titleHeight=title.measuredHeight
-            val badge=text("",12f).apply { maxLines=1; minLines=1; minHeight=dp(19); ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),0,0,0) }
+            // 本地页（最近观看/收藏）：进度行叠在海报底部——容器高度不够时也不会被切掉；
+            // 其他页保持原来「海报 + 标题 + 底部一行」的版式。
+            val badge=if(overlayBadge) text("",12f,white).apply {
+                maxLines=1; ellipsize=TextUtils.TruncateAt.END
+                setPadding(dp(8),dp(3),dp(8),dp(4))
+                background=android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(170,0,0,0)) }
+            } else text("",12f).apply { maxLines=1; minLines=1; minHeight=dp(19); ellipsize=TextUtils.TruncateAt.END; setPadding(dp(3),0,0,0) }
             card.addView(artwork,lp(-1,-2))
             card.addView(title,lp(-1,titleHeight))
-            card.addView(badge,lp(-1,-2))
+            if(overlayBadge) artwork.addView(badge,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM)) else card.addView(badge,lp(-1,-2))
             card.layoutParams=RecyclerView.LayoutParams(-1,-2).apply { rightMargin=dp(14); bottomMargin=dp(10) }
             return CardHolder(card,artwork,image,rank,title,badge,updateTag)
         }
@@ -2608,7 +2617,7 @@ class MainActivity: Activity() {
             // 收藏管理模式：角标前缀 ✓ 表示已勾选，确认键只切换勾选不进详情
             val managePicked=tab==3 && favoriteManage && item.id in favoriteSelected
             holder.badge.text=if(cloudRow!=null) "第 ${cloudRow.episodeIndex+1} 集 · ${formatTime(cloudRow.position)} · 云端" else if(cloudFav!=null) (cloudFavResumeLabel?.let { "$it · " } ?: "")+(if(cloudFavUpdate!=null) "更新至 ${cloudFavUpdate.total} 集" else "尚未检查更新")+if(cloudFavSuffix.isEmpty()) "" else " · $cloudFavSuffix" else if(tab==3) (if(favoriteManage && managePicked) "✓ " else "")+library.favoriteLabel(item.id) else if(ranked) rankPosition?.heat?.ifBlank { "热度暂无" } ?: "热度暂无" else if(progress!=null) if(library.watched(item.id)) "整剧已看完" else "第 ${progress.episodeIndex+1} 集 · ${formatTime(progress.position)}" else item.badge
-            holder.badge.setTextColor(if(managePicked) gold else if(ranked || tab==3) accent else muted)
+            holder.badge.setTextColor(if(overlayBadge) white else if(managePicked) gold else if(ranked || tab==3) accent else muted)
             // 只登记本机收藏卡的角标：同剧在云端区再出现一次时不能登记（favoriteBadges 按 id 存、
             // 后绑定的会覆盖前一个，刷新本机 label 会把文字写进云端卡的角标）
             if(tab==3 && !favoriteManage && cloudFav==null) favoriteBadges[item.id]=holder.badge
