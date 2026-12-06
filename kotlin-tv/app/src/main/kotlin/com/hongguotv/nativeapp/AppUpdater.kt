@@ -188,7 +188,10 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
         buttons.addView(action, LinearLayout.LayoutParams(-2,-2))
         body.addView(buttons)
         val next = AlertDialog.Builder(activity).setView(TvDialog.card(activity,body)).create()
-        TvDialog.styleWindow(activity,next)
+        // 固定宽度：这个面板的正文会从「当前版本…」「发现新版本…」一路变成「已下载并校验 + 更新日志」，
+        // 按自然宽度测的话宽度在 show 时就定死了，后发现新版/下载完成内容变长，宽度不会跟着长，
+        // 结果就是「提示弹窗多宽，下载成功的弹窗就多窄」（用户 2026-12-07 反馈）。
+        TvDialog.styleWindow(activity,next,widthDp=460)
         dialog = next
         var handled = false
         next.setOnDismissListener {
