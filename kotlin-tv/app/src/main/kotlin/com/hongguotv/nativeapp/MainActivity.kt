@@ -5077,11 +5077,21 @@ class MainActivity: Activity() {
         muteUntilFirstFrame()
         // 过渡层盖在 HUD 之上会把它压成半透明（自由刷剧点上一集时最明显），直接收掉
         if(::controls.isInitialized && ::hud.isInitialized) hidePlaybackOverlay()
+        // 已经挂着这一层时复用，但两种版式不能混：旧层是「无剧名」的小圈，这次要带剧名，
+        // 就地把块换成带剧名的（截图沿用旧层的，重建也不会闪）。以前只改小字，标题进不去，
+        // 于是同一个入口出现「有剧名」和「只有一行字」两种样子（用户 2026-12-09 截图反馈）。
+        var keptShot=shot
         freezeLayer?.let { layer ->
-            freezeTip?.text=tip
-            if(heading!=null) freezeHeading?.text=heading
-            if(shot!=null) (layer.getChildAt(0) as? ImageView)?.let { it.setImageBitmap(shot); it.visibility=View.VISIBLE }
-            return
+            if(heading!=null && freezeHeading==null) {
+                keptShot=keptShot ?: ((layer.getChildAt(0) as? ImageView)?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                overlay.removeView(layer)
+                freezeLayer=null; freezeTip=null; freezeHeading=null
+            } else {
+                freezeTip?.text=tip
+                if(heading!=null) freezeHeading?.text=heading
+                if(shot!=null) (layer.getChildAt(0) as? ImageView)?.let { it.setImageBitmap(shot); it.visibility=View.VISIBLE }
+                return
+            }
         }
         // 过渡层挂起期间关掉 ExoPlayer 自带的缓冲圈（issue #35.1）：新集 prepare 缓冲时
         // PlayerView 的默认大圈会和过渡层的 38dp 小圈叠着转，「两个转圈一大一小」。
@@ -5101,8 +5111,8 @@ class MainActivity: Activity() {
         // 图位一直在（没有截图时 GONE）：抓帧是后到的，回调里再补图就不用重建这一层。
         layer.addView(ImageView(this).apply {
             scaleType=ImageView.ScaleType.FIT_CENTER
-            visibility=if(shot!=null) View.VISIBLE else View.GONE
-            if(shot!=null) setImageBitmap(shot)
+            visibility=if(keptShot!=null) View.VISIBLE else View.GONE
+            if(keptShot!=null) setImageBitmap(keptShot)
         },FrameLayout.LayoutParams(-1,-1))
         // 带剧名时复用详情页那个块本身（同一份构造），尺寸/间距完全一致；
         // 换集那种不带剧名的仍用原来的小圈 + 一行小字。
@@ -5159,7 +5169,7 @@ class MainActivity: Activity() {
         overlay.addView(layer,FrameLayout.LayoutParams(-1,-1))
         freezeLayer=layer; freezeTip=label
         freezeShownAt=android.os.SystemClock.elapsedRealtime()
-        android.util.Log.w("HongguoTV","Freeze show tip=$tip shot=${shot!=null}")
+        android.util.Log.w("HongguoTV","Freeze show tip=$tip shot=${keptShot!=null} heading=${heading!=null}")
         // 兜底：片源彻底失败时错误面板会被这层盖住，15 秒必须自己撤。
         // 静默层（自动连播，提前 1.3 秒挂）万一没等到切换（用户暂停/关连播），3 秒就撤，别定格太久。
         freezeFade?.let { main.removeCallbacks(it) }
