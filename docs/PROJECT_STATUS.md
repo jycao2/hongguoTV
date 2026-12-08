@@ -1,15 +1,15 @@
 # 项目现状
 
-更新日期：2026-11-10。
+更新日期：2026-12-09。
 
 ## 当前形态
 
 - 客户端：`kotlin-tv/` —— **Kotlin + Android 原生 View + Media3** 的独立电视 APK，安装后联网直连内容站点。无自建服务端，无需 Node / Docker / 服务器地址。最低 Android 5.0（API 21），ARM32 / ARM64 / x86 / x86_64 通用。
-- 当前版本：`0.30.10`（versionCode = 10400 + CI 构建编号）。版本改动见 [更新日志](CHANGELOG.md)，构建与发布细则见 [kotlin-tv/README](../kotlin-tv/README.md) 与 [自动更新机制](../kotlin-tv/AUTO_UPDATES.md)。
+- 当前版本：`0.37.3`（versionCode = 10600 + CI 构建编号）。版本改动见 [更新日志](CHANGELOG.md)，构建与发布细则见 [kotlin-tv/README](../kotlin-tv/README.md) 与 [自动更新机制](../kotlin-tv/AUTO_UPDATES.md)。
 - 发版：手动触发 `.github/workflows/release.yml`，出**单个包** `-android8.apk`（minSdk 21，Android 5.0+ 通用，既进自动更新通道也供手动安装）；Release 同步至 hongguoTV-updates 仓库。
 - 配套仓库：[hongguoTV](https://github.com/jycao2/hongguoTV)（本仓库，电视端）· [hongguoTV-remote](https://github.com/jycao2/hongguoTV-remote)（手机遥控入口管理）· [hongguoTV-updates](https://github.com/jycao2/hongguoTV-updates)（版本更新、下载与 issue）。
 
-## 主要能力（截至 0.30.10）
+## 主要能力（截至 0.37.3）
 
 浏览（首页接着看 / 收藏有更新 / 稍后看 / 热门发现、题材分类、热播榜、随机荐剧）、搜索（键盘/联想/结果三栏同屏、扫码输入）、播放（自动连播、跨季连播、跳片头片尾、倍速、清晰度、定时停止、鼠标手势）、手机遥控（扫码直连、一句话指令、指令集帮助页）、片源（三方 CMS 源、聚合搜索、换源播放、测速优选）、本地库（WebDAV / NAS）、弹幕（官方弹幕源、关键词屏蔽）、收藏（分组、更新检查、红果云端收藏）、账号（扫码登录 + 手机号验证码登录、云端观看记录/收藏同步）、本地备份与自动恢复、应用内自动更新（含国内镜像兜底）、网络代理（实验室功能）。
 
