@@ -395,6 +395,10 @@ class MainActivity: Activity() {
     private var detailEnrichAt=0L
     /** 已经为哪部剧补过「完整详情」（detailFeed 缺同名季/相关推荐时用），避免每次重绘都重发请求。 */
     private var detailFullTriedFor=""
+    /** 完整详情缓存：detailFeed 补齐后的对象按剧存，反复进出详情不再重复请求。 */
+    private val fullDetailCache=java.util.Collections.synchronizedMap(object: LinkedHashMap<String,Detail>(8,0.75f,true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Detail>?) = size>20
+    })
     /** 正在等「同名季」回来做连播判断：补齐完成后必须回来重新判一次，不能只挂着不管。 */
     private var seasonCheckPending=false
     /** 已经为哪一集的预取做过 warm，避免每秒重复触发。 */
@@ -4774,14 +4778,22 @@ class MainActivity: Activity() {
         // 自由刷剧/续播进详情用的是 detailFeed（只有剧集列表，没有同名季与相关推荐），
         // 这里补一次完整详情再重绘，让「系列剧 / 相关推荐」和正常打开的详情页一致
         // （用户 2026-12-09：长按确认进来的详情少了这两块）。
-        if(data.related.isEmpty() && data.sameName.isEmpty() && detailFullTriedFor!=data.series.id) {
-            detailFullTriedFor=data.series.id
-            work({ repository.detail(data.series.id) }, { full ->
-                if(full.series.id==detail?.series?.id) {
-                    detail=full
-                    if(screen=="detail") showDetail(focusEpisode,focusPager)
+        if(data.related.isEmpty() && data.sameName.isEmpty()) {
+            val cachedFull=fullDetailCache[data.series.id]
+            when {
+                // 之前补过：直接用缓存重绘（返回键再长按进来走的是 detailFeed，detail 会被换回轻量对象）
+                cachedFull!=null && cachedFull!==data -> { detail=cachedFull; if(screen=="detail") showDetail(focusEpisode,focusPager) }
+                cachedFull==null && detailFullTriedFor!=data.series.id -> {
+                    detailFullTriedFor=data.series.id
+                    work({ repository.detail(data.series.id) }, { full ->
+                        fullDetailCache[data.series.id]=full
+                        if(full.series.id==detail?.series?.id) {
+                            detail=full
+                            if(screen=="detail") showDetail(focusEpisode,focusPager)
+                        }
+                    }, { })
                 }
-            }, { })
+            }
         }
         val body=base("剧集详情")
         val scroll=ScrollView(this).apply { isVerticalScrollBarEnabled=false }; val content=column(); scroll.addView(content); body.addView(scroll,lp(-1,0).apply { weight=1f })
