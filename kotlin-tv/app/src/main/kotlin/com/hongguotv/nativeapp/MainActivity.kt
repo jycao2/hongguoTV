@@ -1421,12 +1421,17 @@ class MainActivity: Activity() {
         // 右上工具与首页内容类型一起，等类型按钮挂完后再按 类型 → 留白 → 工具 的顺序追加
         // 索引语义：0=首页 1=搜索 2=排行榜 3=收藏 4=历史 5=设置 6=片源 7=本地库
         nav.addAll(listOf(homeButton,areaButtons[0],areaButtons[1],areaButtons[4],areaButtons[4],settingsTool,areaButtons[3],areaButtons[2]))
-        listOf(homeButton,areaButtons[0],areaButtons[1],areaButtons[2],areaButtons[3],areaButtons[4],quickTool,remoteTool,settingsTool).let { chain ->
-            chain.forEachIndexed { index,item ->
-                item.nextFocusLeftId=chain.getOrNull(index-1)?.id ?: item.id
-                item.nextFocusRightId=chain.getOrNull(index+1)?.id ?: item.id
-                item.nextFocusUpId=item.id
-            }
+        // 顶栏左右焦点链只连「看得见」的项：隐藏的模块（本地库/片源）仍然占着链上的位置，
+        // 一旦 nextFocusRight 指向 GONE 的视图，焦点搜索会直接返回 null——遥控往右就卡在
+        // 排行榜，我的/快传/遥控/设置 全都够不到（issue #54，小米电视安卓6 反馈）。
+        // 同时给自造按钮补 id：button() 不分配 id，id=-1 等于没接上链。
+        val topChain=listOf(homeButton,areaButtons[0],areaButtons[1],areaButtons[2],areaButtons[3],areaButtons[4],quickTool,remoteTool,settingsTool)
+            .onEach { if(it.id==View.NO_ID) it.id=View.generateViewId() }
+            .filter { it.visibility==View.VISIBLE }
+        topChain.forEachIndexed { index,item ->
+            item.nextFocusLeftId=topChain.getOrNull(index-1)?.id ?: item.id
+            item.nextFocusRightId=topChain.getOrNull(index+1)?.id ?: item.id
+            item.nextFocusUpId=item.id
         }
         container.addView(top)
         container.addView(View(this).apply { setBackgroundColor(TvStyle.outline) },lp(-1,dp(1)).apply { bottomMargin=dp(6) })
