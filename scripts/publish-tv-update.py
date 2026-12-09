@@ -36,6 +36,12 @@ def changelog():
     return f"更新日志（自 {base} 起）：\n{log}" if base else f"更新日志：\n{log}"
 
 notes = os.environ.get("RELEASE_NOTES", "").strip() or changelog()
+# Release 描述末尾的安装说明（用户 2026-12-09 要求）：只出现在 GitHub Release 正文，
+# 不进 update.json（电视里的更新日志）也不进 docs/CHANGELOG.md，避免同一个包在两处说法不一致。
+RELEASE_FOOTER = os.environ.get("RELEASE_FOOTER", "").strip() or (
+    "本安装包支持 Android 5.0（API 21）及以上版本的电视与盒子，"
+    "Android 5~7 与 Android 8.0 及以上共用同一个安装包。"
+)
 # 更新说明会显示在电视弹窗里，长度必须可控（0.30.10 写了 16 条技术细节，把弹窗撑满）：
 # 面向用户最多 8 条、每条一句，总量 1200 字封顶；超了直接失败，逼着写短话。
 MAX_NOTES_CHARS = 1200
@@ -62,8 +68,10 @@ sha_path = os.path.join(OUTPUTS, "SHA256SUMS")
 with open(sha_path, "w") as f:
     f.write(f"{sha256}  {APK_NAME}\n")
 
-subprocess.run(["gh", "release", "create", TAG, "--title", f"红果 TV {VERSION_NAME}", "--notes",
-    f"红果 TV {VERSION_NAME}\n\n{notes}", "--latest"], check=True)
+# 正文 = 更新日志 + 安装说明页脚；update.json 里仍然只有更新日志（见上面 manifest["notes"]）
+body = f"红果 TV {VERSION_NAME}\n\n{notes}\n\n---\n\n{RELEASE_FOOTER}"
+subprocess.run(["gh", "release", "create", TAG, "--title", f"红果 TV {VERSION_NAME}", "--notes", body,
+    "--latest"], check=True)
 for asset in [apk_path, json_path, sha_path]:
     subprocess.run(["gh", "release", "upload", TAG, asset, "--clobber"], check=True)
 print(f"Published {TAG}: {APK_NAME} ({size} bytes, sha256={sha256[:16]}...)")
