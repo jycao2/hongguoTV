@@ -8470,6 +8470,24 @@ class MainActivity: Activity() {
      * stopForSleep 和三方播放器里各写一遍，语义互相覆盖；遥控要求「电视暂停但手机上还有人连着」
      * 时依然常亮，两处各自开关会打架，所以先收敛成一个函数。
      */
+    /** 播放期间兜底防息屏（issue #55）：三星电视的 Waydroid 里 KEEP_SCREEN_ON 不生效，
+     *  系统仍会按「空闲」拉出屏保/Dream 盖住画面（声音照放）。这里每 30 秒上报一次用户活动，
+     *  把 PowerManager 的空闲计时器顶回去；只在真正播放时触发，列表页照常待机屏保。
+     *  保留 KEEP_SCREEN_ON 不动：原生设备靠它，容器里靠这条兜底。 */
+    private val keepAwakeTick=object: Runnable {
+        @Suppress("DEPRECATION")
+        override fun run() {
+            if(screen=="player" && foreground && !pausedForLifecycle && player?.playWhenReady==true) {
+                // userActivity(long,boolean) 不在公开 SDK 里（@hide），只能反射调用；失败就算了
+                runCatching {
+                    val pm=(getSystemService(POWER_SERVICE) as? android.os.PowerManager) ?: return@runCatching
+                    pm.javaClass.getMethod("userActivity",Long::class.javaPrimitiveType,Boolean::class.javaPrimitiveType)
+                        .invoke(pm,android.os.SystemClock.uptimeMillis(),false)
+                }
+            }
+            main.postDelayed(this,30_000L)
+        }
+    }
     private fun refreshScreenOn() {
         if(remoteHolding || thirdWantsScreenOn || playerScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -9919,6 +9937,8 @@ class MainActivity: Activity() {
         autoStartRemote()
         startXiaoAi()
         startAutoCloudSync()
+        // 播放期间防系统息屏的兜底心跳（issue #55，Waydroid 上 KEEP_SCREEN_ON 不生效）
+        main.removeCallbacks(keepAwakeTick); main.postDelayed(keepAwakeTick,30_000L)
         // 从「安装未知应用」授权页返回：同一个包继续安装，不用重新扫码
         pendingQuickApk?.let { apk -> if(Build.VERSION.SDK_INT<26 || packageManager.canRequestPackageInstalls()) { pendingQuickApk=null; installQuickApk(apk) } }
         if(library.isLoaded) {
