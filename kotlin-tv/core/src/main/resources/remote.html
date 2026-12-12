@@ -1124,6 +1124,12 @@
       dy = Math.max(-1, Math.min(1, dy));
       if(dx || dy) send({ cmd: "pointer", dx: dx, dy: dy });
     };
+    // 诊断：App 每 12 帧回灌一次帧数，开陀螺仪后提示行会显示「已接收 N 帧」。
+    // 数字不动 = 传感器没跑起来（App 侧问题）；数字在涨但光标不动 = 发送/协议问题。
+    window.__hgGyroDbg = function(n, x, y){
+      if(!on || !hint) return;
+      hint.textContent = "陀螺仪已接收 " + n + " 帧 · 位置 " + Math.round(x * 100) + "% , " + Math.round(y * 100) + "%";
+    };
     // 旧版 App 只发相对位移，保留兼容，别让老包一片空白
     window.__hgGyro = function(dx, dy){
       if(on) send({ cmd: "pointer", dx: dx, dy: dy });
