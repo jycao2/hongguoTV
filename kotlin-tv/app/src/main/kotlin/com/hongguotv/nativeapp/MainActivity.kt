@@ -9254,29 +9254,47 @@ class MainActivity: Activity() {
     }
 
     // ================= 手机触控板（指针） =================
-    /** 光标直径：电视上要看得见，又不能挡住卡片文字。 */
-    private fun pointerCursorSize()=dp(18)
+    /** 光标尺寸：空心环外径约 24dp（含光晕控件 30dp），华为那种「一圈光」的观感。 */
+    private fun pointerCursorSize()=dp(30)
 
     private fun hidePointerCursor() {
         pointerCursor?.visibility=View.GONE
+    }
+
+    /**
+     * 圆点光标（对齐华为灵犀指向遥控）：白芯 + 暖色光晕 + 柔和投影。
+     * 移动时形状不变（用户 2026-12-12 明确不要拉伸动画），只有位置跟手。
+     */
+    private inner class PointerCursorView(ctx: android.content.Context) : View(ctx) {
+        private val glow=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val ring=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style=android.graphics.Paint.Style.STROKE; color=Color.argb(240,255,255,255)
+            strokeWidth=dp(2.2f).toFloat(); isAntiAlias=true
+        }
+        private val rim=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style=android.graphics.Paint.Style.STROKE; color=Color.argb(70,0,0,0)
+            strokeWidth=dp(4.2f).toFloat()
+        }
+        init { setLayerType(LAYER_TYPE_SOFTWARE,null) }
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val cx=width/2f; val cy=height/2f
+            val r=width/2f-dp(3f)
+            // 外圈柔光：让环在深浅底上都有存在感，但中心保持透空（内容不被挡住）
+            glow.shader=android.graphics.RadialGradient(cx,cy,r*0.5f,
+                intArrayOf(Color.argb(70,255,255,255),Color.argb(22,255,255,255),Color.TRANSPARENT),
+                floatArrayOf(0f,0.65f,1f),android.graphics.Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx,cy,width/2f,glow)
+            // 环外压一圈淡黑：白环落在白底海报上也分得开
+            canvas.drawCircle(cx,cy,r,rim)
+            canvas.drawCircle(cx,cy,r,ring)
+        }
     }
 
     /** 光标视图挂在 overlay 上（和过渡层同一宿主），第一次用到时才创建。 */
     private fun ensurePointerCursor(): View {
         pointerCursor?.let { if(it.parent!=null) return it }
         val size=pointerCursorSize()
-        val dot=object: View(this) {
-            private val fill=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE }
-            private val ring=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color=Color.argb(200,0,0,0); style=android.graphics.Paint.Style.STROKE; strokeWidth=dp(2).toFloat()
-            }
-            override fun onDraw(canvas: android.graphics.Canvas) {
-                val r=minOf(width,height)/2f-dp(1)
-                canvas.drawCircle(width/2f,height/2f,r,fill)
-                canvas.drawCircle(width/2f,height/2f,r,ring)
-                canvas.drawCircle(width/2f,height/2f,r*0.45f,ring)
-            }
-        }
+        val dot=PointerCursorView(this)
         dot.isClickable=false; dot.isFocusable=false
         val host=if(::overlay.isInitialized) overlay else root
         host.addView(dot,FrameLayout.LayoutParams(size,size))
@@ -9381,6 +9399,7 @@ class MainActivity: Activity() {
         val cursor=ensurePointerCursor()
         val size=pointerCursorSize()
         val loc=IntArray(2); host.getLocationOnScreen(loc)
+        // 圆点的中心就是热点
         cursor.x=pointerX-size/2f; cursor.y=pointerY-size/2f
         cursor.visibility=View.VISIBLE
         // 光标在主窗口坐标系里，命中测试要换成屏幕坐标
