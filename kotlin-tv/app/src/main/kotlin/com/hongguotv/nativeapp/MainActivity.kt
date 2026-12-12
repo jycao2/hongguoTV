@@ -9257,8 +9257,17 @@ class MainActivity: Activity() {
     /** 光标尺寸：空心环外径约 24dp（含光晕控件 30dp），华为那种「一圈光」的观感。 */
     private fun pointerCursorSize()=dp(30)
 
+    /** 光标静止多久自动隐藏：鼠标式行为，不然它会一直挂在画面上挡内容。 */
+    private val pointerIdleHide=object: Runnable {
+        override fun run() { hidePointerCursor() }
+    }
     private fun hidePointerCursor() {
+        main.removeCallbacks(pointerIdleHide)
         pointerCursor?.visibility=View.GONE
+    }
+    private fun schedulePointerHide() {
+        main.removeCallbacks(pointerIdleHide)
+        main.postDelayed(pointerIdleHide,3_000L)
     }
 
     /**
@@ -9402,6 +9411,8 @@ class MainActivity: Activity() {
         // 圆点的中心就是热点
         cursor.x=pointerX-size/2f; cursor.y=pointerY-size/2f
         cursor.visibility=View.VISIBLE
+        // 3 秒没有新的位移就藏起来；再动一下立刻出现
+        schedulePointerHide()
         // 光标在主窗口坐标系里，命中测试要换成屏幕坐标
         val tx=pointerX+loc[0]; val ty=pointerY+loc[1]
         // 先精确命中；落空时退一步找最近的可聚焦控件（避免「看着压在卡片上却点了上一张」）
