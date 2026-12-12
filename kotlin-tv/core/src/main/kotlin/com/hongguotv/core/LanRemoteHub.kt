@@ -97,7 +97,9 @@ class LanRemoteHub(
     private val heartbeatMs: Long = 15_000,
     private val watchdogMs: Long = 40_000,
     private val snapshotIntervalMs: Long = 400,
-    private val cmdRateLimit: Int = 20,
+    // 指针每帧一条命令（手机端 33ms 一帧 ≈ 30 次/秒），按 20 次/秒限制会周期性丢帧，
+    // 表现成「移动光标偶尔卡一下」（2026-12-13 实测）。放宽到 60，仍能挡住失控客户端。
+    private val cmdRateLimit: Int = 60,
     /** 诊断出口：连上后把连接生命周期的关键节点吐出去，Android 侧接到 logcat。默认关闭。 */
     private val trace: ((String) -> Unit)? = null
 ) : Closeable {
