@@ -258,6 +258,8 @@
 
     /* 浏览形态：方向盘占左边，搜索与「继续观看」在右边上下排 */
     #v-browse.on{grid-template-columns:auto minmax(0,1fr)}
+    /* 内容比一屏高时要能往下划：触控板、灵敏度都在这页，划不到等于没有 */
+    #v-browse.on{overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:12px}
     #v-browse .modehint{grid-area:1/1/2/3;padding-top:4px;min-height:0}
     #v-browse .padwrap{grid-area:2/1/4/2;padding:8px 0 0;gap:10px}
     #v-browse .pad{width:172px;height:172px}

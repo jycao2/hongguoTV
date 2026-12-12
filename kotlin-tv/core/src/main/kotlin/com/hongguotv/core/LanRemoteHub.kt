@@ -655,8 +655,11 @@ class LanRemoteHub(
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(payload.size).append("\r\n")
             append("Connection: close\r\n")
-            // 封面基本不变，让手机自己留一天，来回切浏览模式不用每次重下
-            append("Cache-Control: private, max-age=86400\r\n")
+            // 封面基本不变，让手机自己留一天；但页面本体与接口必须不缓存——
+            // 否则手机里留着旧 HTML，新版遥控页（如触控板/灵敏度）刷新都看不到（2026-12-12 实踩）
+            if(contentType.startsWith("text/html") || contentType.startsWith("application/json"))
+                append("Cache-Control: no-store, must-revalidate\r\n")
+            else append("Cache-Control: private, max-age=86400\r\n")
             append("X-Content-Type-Options: nosniff\r\n\r\n")
         }
         runCatching {
