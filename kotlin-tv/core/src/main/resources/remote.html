@@ -164,27 +164,33 @@
   #v-touch .tlayout{flex:1 1 auto;display:flex;flex-direction:column;gap:12px;min-height:0}
   #v-touch .tleft{flex:1 1 auto;display:flex;flex-direction:column;gap:10px;min-height:0}
   /* 触控板：参考图那种细网格 + 中心十字（不是粗格子），底色压深一档更像一块板 */
-  /* 触控板：底色/描边/圆角都用主题变量，和其余卡片一致；只叠一层细网格当参照 */
-  #v-touch .tpad{position:relative;flex:1 1 auto;min-height:150px;border:1px solid var(--outline);border-radius:14px;
-    overflow:hidden;touch-action:none;user-select:none;
+  /* 触控板：沿用方向盘那套「上亮下暗的径向底 + #26303C 圆边」，内阴影做出凹陷手感 */
+  #v-touch .tpad{position:relative;flex:1 1 auto;min-height:150px;border-radius:18px;
+    border:1px solid #26303C;overflow:hidden;touch-action:none;user-select:none;
     background:
-      repeating-linear-gradient(0deg,rgba(255,255,255,.028) 0 1px,transparent 1px 44px),
-      repeating-linear-gradient(90deg,rgba(255,255,255,.028) 0 1px,transparent 1px 44px),
-      radial-gradient(circle at 50% 50%,rgba(255,255,255,.035),transparent 72%),
-      var(--surface)}
-  #v-touch .tpad.on{border-color:rgba(255,137,100,.55)}
-  #v-touch .tpad .tdot{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px}
-  #v-touch .tpad .tdot::before,#v-touch .tpad .tdot::after{content:"";position:absolute;background:rgba(255,255,255,.28)}
+      repeating-linear-gradient(0deg,rgba(255,255,255,.022) 0 1px,transparent 1px 44px),
+      repeating-linear-gradient(90deg,rgba(255,255,255,.022) 0 1px,transparent 1px 44px),
+      radial-gradient(circle at 50% 40%,#1C2431 0%,#151B24 62%,#11161D 100%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.045),inset 0 -22px 44px rgba(0,0,0,.30);
+    transition:border-color .18s ease,box-shadow .18s ease}
+  #v-touch .tpad.on{border-color:rgba(255,137,100,.5);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05),inset 0 0 62px rgba(255,137,100,.07)}
+  /* 中心十字 + 一个小点，用强调色而不是纯白，和确认键同一套色 */
+  #v-touch .tpad .tdot{position:absolute;left:50%;top:50%;width:28px;height:28px;margin:-14px 0 0 -14px;
+    background:radial-gradient(circle,rgba(255,137,100,.55) 0 2px,transparent 2.6px)}
+  #v-touch .tpad .tdot::before,#v-touch .tpad .tdot::after{content:"";position:absolute;background:rgba(255,137,100,.40)}
   #v-touch .tpad .tdot::before{left:50%;top:0;width:1px;height:100%}
   #v-touch .tpad .tdot::after{top:50%;left:0;height:1px;width:100%}
   /* 右侧竖条：上下拖动 = 整页翻（发 dpad 上/下），拇指块跟着手指走 */
-  #v-touch .tscroll{position:absolute;right:8px;top:14px;bottom:14px;width:26px;border-radius:13px;
-    background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);
+  #v-touch .tscroll{position:absolute;right:10px;top:16px;bottom:16px;width:22px;border-radius:11px;
+    background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.02));
+    border:1px solid rgba(255,255,255,.05);box-shadow:inset 0 0 0 1px rgba(0,0,0,.22);
     display:flex;align-items:center;justify-content:center;touch-action:none;overflow:hidden}
-  #v-touch .tscroll .tthumb{width:20px;height:44px;border-radius:10px;background:rgba(255,255,255,.10);
-    transform:translateY(0);transition:background .12s}
+  #v-touch .tscroll .tthumb{width:16px;height:46px;border-radius:8px;
+    background:linear-gradient(180deg,rgba(255,255,255,.24),rgba(255,255,255,.10));
+    box-shadow:0 1px 3px rgba(0,0,0,.45);transform:translateY(0);transition:background .12s}
   #v-touch .tscroll.on{border-color:rgba(255,137,100,.45)}
-  #v-touch .tscroll.on .tthumb{background:rgba(255,137,100,.45)}
+  #v-touch .tscroll.on .tthumb{background:linear-gradient(180deg,rgba(255,137,100,.55),rgba(255,137,100,.28))}
   /* 返回键在竖向容器里：必须给宽度，flex:1 在 column 方向作用于高度，会把宽度压成文字宽度 */
   #v-touch .tbtn{flex:0 0 auto;width:100%;max-width:200px;background:var(--surface);
     border:1px solid var(--outline);color:#C0C9D5;border-radius:11px;padding:11px 0;font-size:13px;font-weight:600}
