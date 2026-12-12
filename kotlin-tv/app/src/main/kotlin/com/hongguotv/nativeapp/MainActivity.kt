@@ -9352,6 +9352,7 @@ class MainActivity: Activity() {
         val tx=pointerX+loc[0]; val ty=pointerY+loc[1]
         // 先精确命中；落空时退一步找最近的可聚焦控件（避免「看着压在卡片上却点了上一张」）
         val target=focusableAt(root,tx,ty) ?: nearestFocusable(root,tx,ty,minOf(w,h)*0.18f)
+        android.util.Log.i("HongguoTV","Pointer at=${pointerX.toInt()},${pointerY.toInt()} target=${target?.javaClass?.simpleName ?: "null"} focused=${target?.hasFocus()}")
         if(target!=null && !target.hasFocus()) target.requestFocus()
         if(cmd.tap) (target ?: currentFocus)?.performClick()
         return true
