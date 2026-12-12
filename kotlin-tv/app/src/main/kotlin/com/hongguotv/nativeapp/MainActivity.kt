@@ -9306,6 +9306,29 @@ class MainActivity: Activity() {
         return null
     }
 
+    /**
+     * 在屏幕坐标派发一次合成触摸。
+     *
+     * 不走 `currentFocus.performClick()`：焦点可能还停在上一个控件上，会「看着点这张、实际开了上一张」。
+     * 直接按坐标派发 ACTION_DOWN/UP，谁在那个像素上就谁响应，和真手指点一样。
+     */
+    private fun tapAt(screenX: Float, screenY: Float) {
+        // 一定要派发给内容宿主 root：overlay 只是光标/过渡层的浮层，事件给它谁也收不到
+        val host=root
+        val loc=IntArray(2); host.getLocationOnScreen(loc)
+        val x=screenX-loc[0]; val y=screenY-loc[1]
+        val now=android.os.SystemClock.uptimeMillis()
+        val down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,x,y,0).apply {
+            source=android.view.InputDevice.SOURCE_TOUCHSCREEN
+        }
+        val up=MotionEvent.obtain(now,now+40,MotionEvent.ACTION_UP,x,y,0).apply {
+            source=android.view.InputDevice.SOURCE_TOUCHSCREEN
+        }
+        runCatching { host.dispatchTouchEvent(down) }
+        main.postDelayed({ runCatching { host.dispatchTouchEvent(up) } },40)
+        android.util.Log.i("HongguoTV","Pointer tap=(${x.toInt()},${y.toInt()})")
+    }
+
     /** 光标落在空隙/列表边缘时的兜底：在给定半径内找最近的可聚焦控件（按矩形中心距算）。 */
     private fun nearestFocusable(container: android.view.ViewGroup,x: Float,y: Float,radius: Float): View? {
         var best: View?=null; var bestD=Float.MAX_VALUE
@@ -9314,10 +9337,22 @@ class MainActivity: Activity() {
                 val child=g.getChildAt(i)
                 if(child.visibility!=View.VISIBLE || child.width<=0 || child.height<=0) continue
                 val loc=IntArray(2); child.getLocationOnScreen(loc)
-                val cx=loc[0]+child.width/2f; val cy=loc[1]+child.height/2f
-                val d=kotlin.math.hypot((cx-x).toDouble(),(cy-y).toDouble()).toFloat()
-                if(child.isFocusable && d<radius && d<bestD) { best=child; bestD=d }
-                if(child is android.view.ViewGroup && d<radius*1.6f) walk(child)
+                // 按「矩形与光标的距离」剪枝：以前用容器中心距，列表容器中心离得远就整棵被剪掉，
+                // 于是压在卡片上的光标也找不到任何目标（2026-12-12 电视实测）。
+                val dx=when {
+                    x<loc[0] -> loc[0]-x
+                    x>loc[0]+child.width -> x-(loc[0]+child.width)
+                    else -> 0f
+                }
+                val dy=when {
+                    y<loc[1] -> loc[1]-y
+                    y>loc[1]+child.height -> y-(loc[1]+child.height)
+                    else -> 0f
+                }
+                val d=kotlin.math.hypot(dx.toDouble(),dy.toDouble()).toFloat()
+                if(d>=radius) continue
+                if(child.isFocusable && d<bestD) { best=child; bestD=d }
+                if(child is android.view.ViewGroup) walk(child)
             }
         }
         walk(container)
@@ -9352,9 +9387,8 @@ class MainActivity: Activity() {
         val tx=pointerX+loc[0]; val ty=pointerY+loc[1]
         // 先精确命中；落空时退一步找最近的可聚焦控件（避免「看着压在卡片上却点了上一张」）
         val target=focusableAt(root,tx,ty) ?: nearestFocusable(root,tx,ty,minOf(w,h)*0.18f)
-        android.util.Log.i("HongguoTV","Pointer at=${pointerX.toInt()},${pointerY.toInt()} target=${target?.javaClass?.simpleName ?: "null"} focused=${target?.hasFocus()}")
         if(target!=null && !target.hasFocus()) target.requestFocus()
-        if(cmd.tap) (target ?: currentFocus)?.performClick()
+        if(cmd.tap) tapAt(tx,ty)
         return true
     }
 
