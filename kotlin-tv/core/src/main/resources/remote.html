@@ -159,6 +159,13 @@
     background:rgba(255,255,255,.015);display:flex;align-items:center;justify-content:center;
     color:var(--dim);font-size:12px;letter-spacing:.04em;touch-action:none;user-select:none}
   .trackpad.on{border-color:var(--accent);color:var(--accent);background:rgba(255,137,100,.06)}
+  /* 触摸页：中间一大块触控区，底部一条灵敏度 */
+  #v-touch.on{display:flex;flex-direction:column;gap:12px;padding:10px 18px 16px;min-height:0}
+  #v-touch .thint{font-size:11.5px;color:var(--dim);text-align:center;flex:0 0 auto}
+  #v-touch .tpad{flex:1 1 auto;min-height:120px;border:1px dashed #2E3947;border-radius:16px;
+    display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:13px;letter-spacing:.04em;
+    touch-action:none;user-select:none;background:rgba(255,255,255,.015)}
+  #v-touch .tpad.on{border-color:var(--accent);color:var(--accent);background:rgba(255,137,100,.06)}
   .padsens{width:100%;max-width:340px;margin:8px auto 0;display:flex;align-items:center;gap:10px;font-size:11px;color:var(--dim)}
   .padsens span{flex:0 0 auto}
   .padsens input[type=range]{flex:1 1 auto;height:22px;accent-color:var(--accent);background:transparent}
@@ -259,7 +266,7 @@
     /* 浏览形态：方向盘占左边，搜索与「继续观看」在右边上下排 */
     #v-browse.on{grid-template-columns:auto minmax(0,1fr)}
     /* 内容比一屏高时要能往下划：触控板、灵敏度都在这页，划不到等于没有 */
-    #v-browse.on{overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:12px}
+
     #v-browse .modehint{grid-area:1/1/2/3;padding-top:4px;min-height:0}
     #v-browse .padwrap{grid-area:2/1/4/2;padding:8px 0 0;gap:10px}
     #v-browse .pad{width:172px;height:172px}
@@ -362,6 +369,7 @@
   <div class="seg">
     <button id="seg-remote" class="off">遥控</button>
     <button id="seg-browse" class="on">浏览</button>
+    <button id="seg-touch" class="off">触摸</button>
   </div>
 </div>
 
@@ -400,7 +408,13 @@
 </section>
 
   <!-- 浏览模式 -->
-  <section class="view" id="v-browse">
+  <section class="view" id="v-touch">
+  <div class="thint" id="thint">拖动移动光标，轻点＝确认</div>
+  <div class="tpad" id="tpad">按住拖动</div>
+  <div class="padsens"><span>灵敏度</span><input id="padsens" type="range" min="0.4" max="3" step="0.1" value="1"><b id="padsensv">1.0×</b></div>
+</section>
+
+<section class="view" id="v-browse">
     <div class="modehint" id="bhint"></div>
     <div class="padwrap">
       <div class="pad">
@@ -416,8 +430,6 @@
       </div>
       <div class="keys"><button id="k-back">返回</button><button id="k-list">选集</button><button id="k-menu">菜单</button></div>
       <div class="keyhint">「选集」「菜单」播放时可使用 · 长按菜单呼出快捷面板</div>
-      <div class="trackpad" id="pad">触控板 · 拖动移动光标，轻点按下</div>
-      <div class="padsens"><span>灵敏度</span><input id="padsens" type="range" min="0.4" max="3" step="0.1" value="1"><b id="padsensv">1.0×</b></div>
     </div>
     <!-- 浏览形态同样要能搜：电视正在播时切过来找下一部，不用先切回遥控面板 -->
     <div class="searchwrap">
@@ -532,7 +544,7 @@
   var lastEpisodes = null, activeGroup = 0;
 
   var $ = function(id){ return document.getElementById(id); };
-  var views = { panel: $("v-panel"), browse: $("v-browse") };
+  var views = { panel: $("v-panel"), browse: $("v-browse"), touch: $("v-touch") };
 
   function fmt(ms){
     ms = Math.max(0, Math.round(ms / 1000));
@@ -545,7 +557,7 @@
   // 节流 55ms（~18Hz，低于电视端 20 次/秒的命令限流）并只发最新一帧：
   // 每个事件一个 HTTP 请求，发太密会被 429 丢掉，光标反而一跳一跳。
   (function(){
-    var pad = document.getElementById("pad");
+    var pad = document.getElementById("tpad");
     if(!pad) return;
     // 灵敏度：手机端放大/缩小位移，电视端固定 0.22 屏/单位，改这里不用动电视
     var sensInput = document.getElementById("padsens");
@@ -671,9 +683,13 @@
 
   function renderMode(){
     var controllable = !!snap && snap.source !== "NONE";
-    var browse = !controllable || userMode === "browse";
-    views.panel.classList.toggle("on", !browse);
-    views.browse.classList.toggle("on", browse);
+    // 三态：遥控（播放中默认）/ 浏览 / 触摸；电视没在播放时不能切到遥控
+    var mode = !controllable ? "browse"
+      : (userMode === "browse" ? "browse" : (userMode === "touch" ? "touch" : "panel"));
+    var browse = mode !== "panel";
+    views.panel.classList.toggle("on", mode === "panel");
+    views.browse.classList.toggle("on", mode === "browse");
+    views.touch.classList.toggle("on", mode === "touch");
     // 只在形态真的切换时收抽屉。播放中位置变化每 400ms 推一帧快照，
     // 无条件关会让选集抽屉刚打开就被下一帧关掉，看起来像「点了没反应」。
     if(showingBrowse !== null && showingBrowse !== browse){
@@ -701,7 +717,8 @@
     segRemote.classList.toggle("on", !browse);
     // 电视没有播放器时「遥控」无处可去；除此之外两个分段都可点
     segRemote.classList.toggle("off", browse && !controllable);
-    $("seg-browse").classList.toggle("on", browse);
+    $("seg-browse").classList.toggle("on", mode === "browse");
+    $("seg-touch").classList.toggle("on", mode === "touch");
     $("bhint").classList.remove("warn");
     $("bhint").textContent = !controllable
       ? (snap ? "电视当前不在播放，可用方向键浏览" : "正在连接电视…")
@@ -1034,6 +1051,11 @@
       return;
     }
     userMode = null;
+    renderMode();
+  };
+  $("seg-touch").onclick = function(){
+    // 再点一次「触摸」退回默认形态，不用再去点别的分段
+    userMode = (userMode === "touch") ? null : "touch";
     renderMode();
   };
   $("seg-browse").onclick = function(){
