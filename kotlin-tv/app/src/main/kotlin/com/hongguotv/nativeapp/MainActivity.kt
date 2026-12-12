@@ -9399,7 +9399,9 @@ class MainActivity: Activity() {
         val w=host.width.takeIf { it>0 } ?: resources.displayMetrics.widthPixels
         val h=host.height.takeIf { it>0 } ?: resources.displayMetrics.heightPixels
         if(pointerX.isNaN()) { pointerX=w/2f; pointerY=h/2f }
-        if(!cmd.tap) {
+        // 归中：直接回屏幕中心（手机端按「归中」时应有可见反馈，只重置姿态看着像没反应）
+        if(cmd.center) { pointerX=w/2f; pointerY=h/2f }
+        if(!cmd.tap && !cmd.center) {
             // 0.22 屏：手机滑一屏大约走完整个电视屏幕，比 1:1 映射好控
             val step=minOf(w,h)*0.22f
             pointerX=(pointerX+cmd.dx*step).coerceIn(0f,w-1f)

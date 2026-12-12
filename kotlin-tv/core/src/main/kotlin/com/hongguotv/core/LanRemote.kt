@@ -75,7 +75,13 @@ sealed class RemoteCommand {
      * 手机触控板（指针）指令：dx/dy 是相对位移，按 ±1 归一化（1 = 一次移动半屏左右），
      * tap=true 表示在光标当前位置点击。界面层自己维护光标坐标，协议只传增量。
      */
-    data class Pointer(val dx: Float, val dy: Float, val tap: Boolean) : RemoteCommand()
+    data class Pointer(
+        val dx: Float,
+        val dy: Float,
+        val tap: Boolean,
+        /** 归中：把光标直接放回屏幕中心（手机端「归中」按钮用），此时 dx/dy 忽略。 */
+        val center: Boolean = false
+    ) : RemoteCommand()
 
     /**
      * 直接跳到一级模块。
@@ -328,13 +334,14 @@ object RemoteProtocol {
             }
             "pointer" -> {
                 val tap = json.optBoolean("tap", false)
+                val center = json.optBoolean("center", false)
                 val dx = double(json, "dx")?.toFloat() ?: 0f
                 val dy = double(json, "dy")?.toFloat() ?: 0f
                 when {
                     dx.isNaN() || dy.isNaN() -> null
                     kotlin.math.abs(dx) > 1f || kotlin.math.abs(dy) > 1f -> null
-                    !tap && dx == 0f && dy == 0f -> null
-                    else -> RemoteCommand.Pointer(dx, dy, tap)
+                    !tap && !center && dx == 0f && dy == 0f -> null
+                    else -> RemoteCommand.Pointer(dx, dy, tap, center)
                 }
             }
             "back" -> RemoteCommand.Back

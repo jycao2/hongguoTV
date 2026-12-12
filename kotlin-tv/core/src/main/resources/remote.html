@@ -1113,7 +1113,11 @@
         ? "移动手机指屏，光标跟手 · 轻点=确认"
         : "单指滑动移动光标 · 轻点=确认 · 双指上下滑翻页";
     };
-    center.onclick = function(){ api.recenter(); };
+    center.onclick = function(){
+      // 两个动作：App 重置基准姿态 + 电视把光标拉回屏幕中心（只重置姿态的话看着没反应）
+      api.recenter();
+      send({ cmd: "pointer", center: true });
+    };
     // 灵敏度滑杆改动时同步给 App（陀螺仪开着才需要重设）
     var sensEl = document.getElementById("padsens");
     if(sensEl) sensEl.addEventListener("input", function(){ if(on) api.startGyro(sens()); });
