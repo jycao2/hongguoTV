@@ -459,7 +459,7 @@
       <div class="trow">
         <button class="tbtn" id="t-back">返回</button>
       </div>
-      <div class="thint" id="thint">单指滑动移动光标 · 轻点=确认</div>
+      <div class="thint" id="thint">单指滑动移动光标 · 轻点=确认 · 双指上下滑翻页</div>
     </div>
   </div>
 </section>
@@ -631,6 +631,8 @@
     }
     var lastX = 0, lastY = 0, downX = 0, downY = 0, downAt = 0;
     var moving = false, pendingDX = 0, pendingDY = 0, timer = null;
+    // 双指上下滑 = 翻页：转成 dpad up/down（电视端一次一格），每 60px 发一次、至少间隔 140ms
+    var pts = {}, touchCount = 0, scrollMode = false, scrollAcc = 0, scrollLastY = 0, scrollAt = 0;
     function flush(){
       timer = null;
       if(!pendingDX && !pendingDY) return;
@@ -640,13 +642,32 @@
       send({ cmd:"pointer", dx:dx, dy:dy });
     }
     pad.addEventListener("pointerdown", function(e){
-      pad.setPointerCapture(e.pointerId);
+      // 部分内核对合成事件/已释放的指针会抛 NotFoundError，捕获后照常走下面的逻辑
+      try { pad.setPointerCapture(e.pointerId); } catch(_) {}
+      pts[e.pointerId] = true; touchCount++;
       pad.classList.add("on");
+      if(touchCount >= 2){
+        // 第二根手指按下：切成翻页模式，单指的位移全部作废
+        scrollMode = true; scrollAcc = 0; scrollLastY = e.clientY; scrollAt = 0;
+        moving = false; pendingDX = 0; pendingDY = 0;
+        if(timer){ clearTimeout(timer); timer = null; }
+        return;
+      }
       moving = true; lastX = e.clientX; lastY = e.clientY;
       downX = e.clientX; downY = e.clientY; downAt = Date.now();
       pendingDX = 0; pendingDY = 0;
     });
     pad.addEventListener("pointermove", function(e){
+      if(scrollMode){
+        scrollAcc += e.clientY - scrollLastY;
+        scrollLastY = e.clientY;
+        var now = Date.now();
+        if(Math.abs(scrollAcc) >= 60 && now - scrollAt >= 140){
+          send({ cmd:"dpad", key: scrollAcc > 0 ? "down" : "up" });
+          scrollAcc = 0; scrollAt = now;
+        }
+        return;
+      }
       if(!moving) return;
       pendingDX += e.clientX - lastX;
       pendingDY += e.clientY - lastY;
@@ -654,10 +675,18 @@
       if(!timer) timer = setTimeout(flush, 55);
     });
     function end(e){
+      if(pts[e.pointerId]) { delete pts[e.pointerId]; touchCount = Math.max(0, touchCount - 1); }
+      if(scrollMode){
+        // 双指模式：手指数回到 1 以下才退出，期间不产生点击
+        if(touchCount === 0){ scrollMode = false; scrollAcc = 0; pad.classList.remove("on"); }
+        return;
+      }
       if(!moving) return;
       moving = false;
       pad.classList.remove("on");
       if(timer){ clearTimeout(timer); timer = null; }
+      // 快速一划可能短于 55ms 的节流窗口：收手时把没发出去的位移补发一次，否则那一下白划
+      if(pendingDX || pendingDY) flush();
       var dist = Math.abs(e.clientX - downX) + Math.abs(e.clientY - downY);
       var held = Date.now() - downAt;
       pendingDX = 0; pendingDY = 0;
