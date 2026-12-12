@@ -364,11 +364,11 @@
 <input type="file" id="up-file" multiple hidden>
 <div class="uptoast" id="uptoast"></div>
 
-<!-- 形态切换：两个形态都要能点到，否则播放中就无法切到浏览、也就没有方向键可用 -->
+<!-- 形态切换：三种形态都要能点到（播放 / 遥控 / 触摸），否则播放中就没有方向键可用 -->
 <div class="modebar">
   <div class="seg">
-    <button id="seg-remote" class="off">遥控</button>
-    <button id="seg-browse" class="on">浏览</button>
+    <button id="seg-remote" class="off">播放</button>
+    <button id="seg-browse" class="on">遥控</button>
     <button id="seg-touch" class="off">触摸</button>
   </div>
 </div>
@@ -407,7 +407,7 @@
   <div class="panelnote">遥控在电视打开红果TV 期间一直有效 · 手机锁屏后会自动重连</div>
 </section>
 
-  <!-- 浏览模式 -->
+  <!-- 遥控模式（方向键 + 搜索 + 继续观看） -->
   <section class="view" id="v-touch">
   <div class="thint" id="thint">拖动移动光标，轻点＝确认</div>
   <div class="tpad" id="tpad">按住拖动</div>
@@ -537,7 +537,7 @@
   var sid = (Math.random().toString(36) + Math.random().toString(36)).replace(/[^a-z0-9]/g, "").slice(0, 16);
   var seq = 0, snap = null, es = null, fails = 0, lost = false;
   var evicted = false, detached = false;
-  var userMode = null;          // null=跟随电视，'browse'=用户主动留在浏览
+  var userMode = null;          // null=跟随电视；'browse'=用户切到「遥控」，'touch'=「触摸」
   var expectPlay = false;       // 用户点了继续观看，下一次开播必须跟过去
   var dragging = false, dragRatio = 0, pendingSeek = null;
   var SPEEDS = [0.75, 1, 1.25, 1.5, 2];
@@ -720,11 +720,15 @@
     // 电视没有播放器时「遥控」无处可去；除此之外两个分段都可点
     segRemote.classList.toggle("off", browse && !controllable);
     $("seg-browse").classList.toggle("on", mode === "browse");
+    // off 类必须一起摘掉：按钮初始带 class="off"，只加 on 会被 .off 的样式压住，
+    // 看上去像「点了没反应」（2026-12-12 用户反馈）
     $("seg-touch").classList.toggle("on", mode === "touch");
+    $("seg-touch").classList.toggle("off", mode !== "touch");
     $("bhint").classList.remove("warn");
     $("bhint").textContent = !controllable
-      ? (snap ? "电视当前不在播放，可用方向键浏览" : "正在连接电视…")
-      : (browse ? "正在浏览电视画面，点「遥控」切回播放控制" : "电视正在播放，可随时切到浏览");
+      ? (snap ? "电视当前不在播放，可用方向键遥控" : "正在连接电视…")
+      : (mode === "browse" ? "方向键遥控中，点「播放」回到播放控制"
+         : (mode === "touch" ? "触摸模式：拖动移动光标，轻点确认" : "电视正在播放，可随时切到「遥控」用方向键"));
     // 片源是独立模块：电视停在片源页时，「继续观看」要换成片源的观看记录。
     // 电视侧的 /resume 接口按 tab 自动切换内容，这里跟踪上下文，变了就重拉。
     var ctx = resumeContext();
