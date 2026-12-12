@@ -259,6 +259,11 @@ class LanRemoteHub(
                 allowOrigin(socket, headers) ?: return
                 serveCover(socket, query)
             }
+            // 能力探测：手机端据此决定用绝对指向还是退回相对位移
+            method == "GET" && route == "/caps" -> {
+                allowOrigin(socket, headers) ?: return
+                reply(socket, 200, "{\"pointerAbs\":true,\"pointerCenter\":true}", "application/json")
+            }
             method == "GET" && route == "/i18n" -> {
                 allowOrigin(socket, headers) ?: return
                 reply(socket, 200, i18nProvider?.invoke() ?: "{\"lang\":\"zh\",\"dict\":{}}", "application/json")
