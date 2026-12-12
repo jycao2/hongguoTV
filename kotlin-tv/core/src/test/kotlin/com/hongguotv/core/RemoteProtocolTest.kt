@@ -114,6 +114,15 @@ class RemoteProtocolTest {
         assertNull(RemoteProtocol.sidOf("not json"))
     }
 
+    @Test fun `pointer moves and taps validate at the edge`() {
+        assertEquals(RemoteCommand.Pointer(0.1f, -0.2f, false), parse("""{"cmd":"pointer","dx":0.1,"dy":-0.2}"""))
+        assertEquals(RemoteCommand.Pointer(0f, 0f, true), parse("""{"cmd":"pointer","tap":true}"""))
+        // 位移超出一格、或既不移动也不点击，一律丢弃
+        assertNull(parse("""{"cmd":"pointer","dx":2.0}"""))
+        assertNull(parse("""{"cmd":"pointer","dx":0,"dy":0}"""))
+        assertFalse(RemoteCommand.Pointer(0.1f, 0.1f, false).isPlayback)
+    }
+
     @Test fun `dpad hold is clamped to a bounded repeat window`() {
         assertEquals(RemoteCommand.Dpad("up", 0), parse("""{"cmd":"dpad","key":"up"}"""))
         assertEquals(RemoteCommand.Dpad("left", 600), parse("""{"cmd":"dpad","key":"left","hold":600}"""))

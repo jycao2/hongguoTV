@@ -369,6 +369,11 @@ class MainActivity: Activity() {
     private lateinit var shell: FrameLayout
     /** 过渡层专用宿主：页面重建不影响它，避免两段加载之间闪一下。 */
     private lateinit var overlay: FrameLayout
+    /** 手机触控板的光标位置（屏幕像素）。NaN = 还没用过，第一次移动时落在屏幕中心。 */
+    private var pointerX=Float.NaN
+    private var pointerY=Float.NaN
+    /** 手机触控板自绘光标：Android 不会替合成事件画指针，只能自己画一个。 */
+    private var pointerCursor: View?=null
     /** 过渡块整块的呼吸动画（与详情页 loadingBlock 一致）。 */
     private var freezePulse: ObjectAnimator?=null
     /** 自由刷剧入场页的呼吸动画（撤场时要停）。 */
@@ -1163,6 +1168,9 @@ class MainActivity: Activity() {
         (io as? java.util.concurrent.ThreadPoolExecutor)?.purge()
     }
     private fun invalidatePage() {
+        pointerX=Float.NaN; pointerY=Float.NaN
+        pointerCursor?.let { if(it.parent!=null) (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        pointerCursor=null
         generation++; cancelWork(); artwork.cancelPage()
     }
     private fun releaseCatalogViews() {
@@ -9245,6 +9253,110 @@ class MainActivity: Activity() {
         }
     }
 
+    // ================= 手机触控板（指针） =================
+    /** 光标直径：电视上要看得见，又不能挡住卡片文字。 */
+    private fun pointerCursorSize()=dp(18)
+
+    private fun hidePointerCursor() {
+        pointerCursor?.visibility=View.GONE
+    }
+
+    /** 光标视图挂在 overlay 上（和过渡层同一宿主），第一次用到时才创建。 */
+    private fun ensurePointerCursor(): View {
+        pointerCursor?.let { if(it.parent!=null) return it }
+        val size=pointerCursorSize()
+        val dot=object: View(this) {
+            private val fill=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE }
+            private val ring=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color=Color.argb(200,0,0,0); style=android.graphics.Paint.Style.STROKE; strokeWidth=dp(2).toFloat()
+            }
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                val r=minOf(width,height)/2f-dp(1)
+                canvas.drawCircle(width/2f,height/2f,r,fill)
+                canvas.drawCircle(width/2f,height/2f,r,ring)
+                canvas.drawCircle(width/2f,height/2f,r*0.45f,ring)
+            }
+        }
+        dot.isClickable=false; dot.isFocusable=false
+        val host=if(::overlay.isInitialized) overlay else root
+        host.addView(dot,FrameLayout.LayoutParams(size,size))
+        pointerCursor=dot
+        return dot
+    }
+
+    /** 屏幕坐标下命中最深的一个可聚焦控件：卡片、按钮都按这一套走，不用管它长什么样。 */
+    private fun focusableAt(container: android.view.ViewGroup,x: Float,y: Float): View? {
+        for(i in container.childCount-1 downTo 0) {
+            val child=container.getChildAt(i)
+            if(child.visibility!=View.VISIBLE || child.width<=0 || child.height<=0) continue
+            val loc=IntArray(2); child.getLocationOnScreen(loc)
+            if(x<loc[0] || x>=loc[0]+child.width || y<loc[1] || y>=loc[1]+child.height) continue
+            // 网格列表：直接问 RecyclerView 这一下压的是哪个 item，比自己递归稳（卡片外面还套着动画层）
+            if(child is androidx.recyclerview.widget.RecyclerView) {
+                val item=child.findChildViewUnder(x-loc[0],y-loc[1])
+                if(item!=null) {
+                    if(item is android.view.ViewGroup) focusableAt(item,x,y)?.let { hit -> return hit }
+                    if(item.isFocusable) return item
+                }
+                continue
+            }
+            if(child is android.view.ViewGroup) focusableAt(child,x,y)?.let { hit -> return hit }
+            if(child.isFocusable) return child
+        }
+        return null
+    }
+
+    /** 光标落在空隙/列表边缘时的兜底：在给定半径内找最近的可聚焦控件（按矩形中心距算）。 */
+    private fun nearestFocusable(container: android.view.ViewGroup,x: Float,y: Float,radius: Float): View? {
+        var best: View?=null; var bestD=Float.MAX_VALUE
+        fun walk(g: android.view.ViewGroup) {
+            for(i in 0 until g.childCount) {
+                val child=g.getChildAt(i)
+                if(child.visibility!=View.VISIBLE || child.width<=0 || child.height<=0) continue
+                val loc=IntArray(2); child.getLocationOnScreen(loc)
+                val cx=loc[0]+child.width/2f; val cy=loc[1]+child.height/2f
+                val d=kotlin.math.hypot((cx-x).toDouble(),(cy-y).toDouble()).toFloat()
+                if(child.isFocusable && d<radius && d<bestD) { best=child; bestD=d }
+                if(child is android.view.ViewGroup && d<radius*1.6f) walk(child)
+            }
+        }
+        walk(container)
+        return best
+    }
+
+    /**
+     * 手机触控板指令：移动光标 + 在光标位置聚焦；tap 时点一下光标下的控件。
+     *
+     * 不做像素级悬停：电视 UI 是焦点式的，光标只是「帮你找到那一格」，
+     * 落在卡片缝隙里会吸附到最近的可聚焦控件（比照遥控方向键的行为）。
+     * 播放页不接管（沿用拖动进度/上下换集那套手势），返回 false 让手机端知道没受理。
+     */
+    private fun remotePointer(cmd: RemoteCommand.Pointer): Boolean {
+        if(screen=="player") return false
+        val host=if(::overlay.isInitialized) overlay else root
+        val w=host.width.takeIf { it>0 } ?: resources.displayMetrics.widthPixels
+        val h=host.height.takeIf { it>0 } ?: resources.displayMetrics.heightPixels
+        if(pointerX.isNaN()) { pointerX=w/2f; pointerY=h/2f }
+        if(!cmd.tap) {
+            // 0.22 屏：手机滑一屏大约走完整个电视屏幕，比 1:1 映射好控
+            val step=minOf(w,h)*0.22f
+            pointerX=(pointerX+cmd.dx*step).coerceIn(0f,w-1f)
+            pointerY=(pointerY+cmd.dy*step).coerceIn(0f,h-1f)
+        }
+        val cursor=ensurePointerCursor()
+        val size=pointerCursorSize()
+        val loc=IntArray(2); host.getLocationOnScreen(loc)
+        cursor.x=pointerX-size/2f; cursor.y=pointerY-size/2f
+        cursor.visibility=View.VISIBLE
+        // 光标在主窗口坐标系里，命中测试要换成屏幕坐标
+        val tx=pointerX+loc[0]; val ty=pointerY+loc[1]
+        // 先精确命中；落空时退一步找最近的可聚焦控件（避免「看着压在卡片上却点了上一张」）
+        val target=focusableAt(root,tx,ty) ?: nearestFocusable(root,tx,ty,minOf(w,h)*0.18f)
+        if(target!=null && !target.hasFocus()) target.requestFocus()
+        if(cmd.tap) (target ?: currentFocus)?.performClick()
+        return true
+    }
+
     /** 语音动作的回执：短提示，不打断画面，也不抢焦点。 */
     private fun voiceSay(message: String) {
         Toast.makeText(this@MainActivity, L10n.tr(message),Toast.LENGTH_SHORT).show()
@@ -9261,6 +9373,8 @@ class MainActivity: Activity() {
         is RemoteCommand.Open -> remoteOpenModule(cmd.module)
         is RemoteCommand.Watch -> remoteWatch(cmd.query,cmd.episode)
         is RemoteCommand.Say -> remoteSay(cmd.text)
+        is RemoteCommand.Pointer -> remotePointer(cmd)
+        is RemoteCommand.Dpad -> { hidePointerCursor(); remoteController.navigate(cmd) }
         else -> if(cmd.isPlayback) remoteTarget()?.apply(cmd)==true else remoteController.navigate(cmd)
     }
 
@@ -9726,6 +9840,8 @@ class MainActivity: Activity() {
             is RemoteCommand.Watch -> remoteWatch(cmd.query,cmd.episode)
             is RemoteCommand.Say -> remoteSay(cmd.text)
             is RemoteCommand.Act -> remoteAct(cmd)
+            is RemoteCommand.Pointer -> remotePointer(cmd)
+            is RemoteCommand.Dpad -> { hidePointerCursor(); navigate(cmd) }
             else -> false
         }
         override fun onClientsChanged(clients: Int) {

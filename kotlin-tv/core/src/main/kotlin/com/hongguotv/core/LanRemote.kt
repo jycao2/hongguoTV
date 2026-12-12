@@ -72,6 +72,12 @@ sealed class RemoteCommand {
     data class Resume(val id: String) : RemoteCommand()
 
     /**
+     * 手机触控板（指针）指令：dx/dy 是相对位移，按 ±1 归一化（1 = 一次移动半屏左右），
+     * tap=true 表示在光标当前位置点击。界面层自己维护光标坐标，协议只传增量。
+     */
+    data class Pointer(val dx: Float, val dy: Float, val tap: Boolean) : RemoteCommand()
+
+    /**
      * 直接跳到一级模块。
      *
      * 参数用稳定英文键而不是中文名：界面文案改名（「片源」→「三方源」）不该让外部桥接失效，
@@ -319,6 +325,17 @@ object RemoteProtocol {
                 val key = json.optString("key").lowercase()
                 if(key !in DPAD_KEYS) null
                 else RemoteCommand.Dpad(key, (long(json, "hold") ?: 0L).coerceIn(0, 5000))
+            }
+            "pointer" -> {
+                val tap = json.optBoolean("tap", false)
+                val dx = double(json, "dx")?.toFloat() ?: 0f
+                val dy = double(json, "dy")?.toFloat() ?: 0f
+                when {
+                    dx.isNaN() || dy.isNaN() -> null
+                    kotlin.math.abs(dx) > 1f || kotlin.math.abs(dy) > 1f -> null
+                    !tap && dx == 0f && dy == 0f -> null
+                    else -> RemoteCommand.Pointer(dx, dy, tap)
+                }
             }
             "back" -> RemoteCommand.Back
             "menu" -> RemoteCommand.Menu(json.optBoolean("long", false))
