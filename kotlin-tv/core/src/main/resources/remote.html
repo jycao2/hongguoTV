@@ -164,13 +164,14 @@
   #v-touch .tlayout{flex:1 1 auto;display:flex;flex-direction:column;gap:12px;min-height:0}
   #v-touch .tleft{flex:1 1 auto;display:flex;flex-direction:column;gap:10px;min-height:0}
   /* 触控板：参考图那种细网格 + 中心十字（不是粗格子），底色压深一档更像一块板 */
-  #v-touch .tpad{position:relative;flex:1 1 auto;min-height:150px;border:1px solid rgba(255,255,255,.07);border-radius:18px;
+  /* 触控板：底色/描边/圆角都用主题变量，和其余卡片一致；只叠一层细网格当参照 */
+  #v-touch .tpad{position:relative;flex:1 1 auto;min-height:150px;border:1px solid var(--outline);border-radius:14px;
     overflow:hidden;touch-action:none;user-select:none;
     background:
-      repeating-linear-gradient(0deg,rgba(255,255,255,.035) 0 1px,transparent 1px 44px),
-      repeating-linear-gradient(90deg,rgba(255,255,255,.035) 0 1px,transparent 1px 44px),
-      radial-gradient(circle at 50% 50%,rgba(255,255,255,.05),transparent 72%),
-      #0F1319}
+      repeating-linear-gradient(0deg,rgba(255,255,255,.028) 0 1px,transparent 1px 44px),
+      repeating-linear-gradient(90deg,rgba(255,255,255,.028) 0 1px,transparent 1px 44px),
+      radial-gradient(circle at 50% 50%,rgba(255,255,255,.035),transparent 72%),
+      var(--surface)}
   #v-touch .tpad.on{border-color:rgba(255,137,100,.55)}
   #v-touch .tpad .tdot{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px}
   #v-touch .tpad .tdot::before,#v-touch .tpad .tdot::after{content:"";position:absolute;background:rgba(255,255,255,.28)}
@@ -180,28 +181,19 @@
   #v-touch .tbtn{flex:0 0 auto;width:100%;max-width:200px;background:var(--surface);
     border:1px solid var(--outline);color:#C0C9D5;border-radius:11px;padding:11px 0;font-size:13px;font-weight:600}
   #v-touch .tbtn:active{background:var(--raised);color:var(--accent);border-color:var(--accent)}
-  #v-touch .tright{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:12px}
-  /* 圆形方向轮盘：和「遥控」页那只有一圈圆边、按键本身也是圆的 */
-  #v-touch .twheel{width:200px;height:200px;border-radius:50%;border:1px solid #26303C;
-    display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);
-    align-items:center;justify-items:center;
-    background:radial-gradient(circle at 50% 50%,rgba(255,255,255,.035),transparent 72%)}
-  #v-touch .twheel button{width:58px;height:58px;border-radius:50%;background:var(--surface);
-    border:1px solid var(--outline);color:#98A6B8;font-size:17px;
-    display:flex;align-items:center;justify-content:center}
-  #v-touch .twheel button.ok{width:66px;height:66px;font-size:13px;font-weight:600;background:#232B36;color:#C9D2DE}
-  #v-touch .twheel button:active{background:var(--accent-bg);color:var(--accent);border-color:var(--accent)}
-  #v-touch .trow{display:flex;gap:8px}
+  /* 方向盘与按键直接用浏览页那套 .pad / .keys，只调尺寸，不自造样式 */
+  #v-touch .tright{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:14px}
+  #v-touch .tright .keys{justify-content:center}
   #v-touch .thint{font-size:11px;color:var(--dim);text-align:center;flex:0 0 auto;line-height:1.5}
   /* 横屏（全屏）：左边触控板、右边方向键并排 */
   @media (orientation:landscape){
     #v-touch .tlayout{flex-direction:row;align-items:stretch}
     #v-touch .tleft{flex:1 1 auto;order:1}
     #v-touch .tright{flex:0 0 210px;order:2;justify-content:center}
-    /* 横屏竖向只剩 ~400px：轮盘收到 180px，提示行让位避免裁切 */
-    #v-touch .twheel{width:180px;height:180px}
-    #v-touch .twheel button{width:50px;height:50px}
-    #v-touch .twheel button.ok{width:58px;height:58px}
+    /* 横屏竖向只剩 ~400px：方向盘收到 180px，提示行让位避免裁切 */
+    #v-touch .pad{width:180px;height:180px}
+    #v-touch .pad button{width:44px;height:44px}
+    #v-touch .pad .ok{width:52px;height:52px}
     #v-touch .thint{display:none}
   }
   .padsens{width:100%;max-width:340px;margin:8px auto 0;display:flex;align-items:center;gap:10px;font-size:11px;color:var(--dim)}
@@ -449,12 +441,18 @@
   <section class="view" id="v-touch">
   <div class="tlayout">
     <div class="tright">
-      <div class="twheel">
-        <span></span><button data-tkey="up">↑</button><span></span>
-        <button data-tkey="left">←</button><button class="ok" data-tkey="center">确认</button><button data-tkey="right">→</button>
-        <span></span><button data-tkey="down">↓</button><span></span>
+      <div class="pad">
+        <span></span>
+        <button data-key="up"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 6-6 6 6"/></svg></button>
+        <span></span>
+        <button data-key="left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg></button>
+        <button class="ok" data-key="center">确认</button>
+        <button data-key="right"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m10 6 6 6-6 6"/></svg></button>
+        <span></span>
+        <button data-key="down"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 10 6 6 6-6"/></svg></button>
+        <span></span>
       </div>
-      <button class="tbtn" id="t-back">返回</button>
+      <div class="keys"><button id="t-back">返回</button></div>
     </div>
     <div class="tleft">
       <div class="tpad" id="tpad"><span class="tdot"></span></div>
@@ -697,14 +695,6 @@
     pad.addEventListener("pointercancel", end);
   })();
 
-  // 触摸页的方向键 / 返回：和「遥控」分页的方向键走同一条 dpad 命令
-  (function(){
-    function bind(el, fn){ if(el) el.addEventListener("click", fn); }
-    Array.prototype.forEach.call(document.querySelectorAll("#v-touch [data-tkey]"), function(btn){
-      bind(btn, function(){ send({ cmd:"dpad", key: btn.getAttribute("data-tkey") }); });
-    });
-    bind(document.getElementById("t-back"), function(){ send({ cmd:"back" }); });
-  })();
 
   function send(obj){
     obj.seq = ++seq;
@@ -1026,6 +1016,8 @@
   });
 
   $("k-back").onclick = function(){ send({ cmd: "back" }); };
+  // 触摸页的返回：同一个语义，只是另一处入口
+  $("t-back").onclick = function(){ send({ cmd: "back" }); };
   // 菜单双语义，与电视实体遥控器一致：单击走「菜单键行为」设置的动作，长按 500ms 呼出快捷面板。
   // 触摸端用 touchstart 计时并 preventDefault（阻止浏览器补发 click 造成双发）；
   // 桌面端没有 touch 事件，click 兜底。电视没在播放时按钮已置灰，不发无效命令。
