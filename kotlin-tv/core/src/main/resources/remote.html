@@ -163,42 +163,46 @@
   #v-touch.on{display:flex;flex-direction:column;padding:10px 16px 14px;min-height:0}
   #v-touch .tlayout{flex:1 1 auto;display:flex;flex-direction:column;gap:12px;min-height:0}
   #v-touch .tleft{flex:1 1 auto;display:flex;flex-direction:column;gap:10px;min-height:0}
-  /* 网格底：两条 repeating-linear-gradient 叠出 28px 方格，中心一个小圆点当参照 */
-  #v-touch .tpad{position:relative;flex:1 1 auto;min-height:150px;border:1px solid var(--outline);border-radius:16px;
+  /* 触控板：参考图那种细网格 + 中心十字（不是粗格子），底色压深一档更像一块板 */
+  #v-touch .tpad{position:relative;flex:1 1 auto;min-height:150px;border:1px solid rgba(255,255,255,.07);border-radius:18px;
     overflow:hidden;touch-action:none;user-select:none;
     background:
-      repeating-linear-gradient(0deg,rgba(120,150,190,.12) 0 1px,transparent 1px 28px),
-      repeating-linear-gradient(90deg,rgba(120,150,190,.12) 0 1px,transparent 1px 28px),
-      rgba(255,255,255,.012)}
-  #v-touch .tpad.on{border-color:var(--accent)}
-  #v-touch .tpad .tdot{position:absolute;left:50%;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;
-    background:var(--accent);opacity:.55;box-shadow:0 0 0 9px rgba(255,137,100,.10)}
-  #v-touch .tbtn{flex:1 1 0;background:var(--surface);border:1px solid var(--outline);color:#C0C9D5;
-    border-radius:11px;padding:11px 0;font-size:13px;font-weight:600}
+      repeating-linear-gradient(0deg,rgba(255,255,255,.035) 0 1px,transparent 1px 44px),
+      repeating-linear-gradient(90deg,rgba(255,255,255,.035) 0 1px,transparent 1px 44px),
+      radial-gradient(circle at 50% 50%,rgba(255,255,255,.05),transparent 72%),
+      #0F1319}
+  #v-touch .tpad.on{border-color:rgba(255,137,100,.55)}
+  #v-touch .tpad .tdot{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px}
+  #v-touch .tpad .tdot::before,#v-touch .tpad .tdot::after{content:"";position:absolute;background:rgba(255,255,255,.28)}
+  #v-touch .tpad .tdot::before{left:50%;top:0;width:1px;height:100%}
+  #v-touch .tpad .tdot::after{top:50%;left:0;height:1px;width:100%}
+  /* 返回键在竖向容器里：必须给宽度，flex:1 在 column 方向作用于高度，会把宽度压成文字宽度 */
+  #v-touch .tbtn{flex:0 0 auto;width:100%;max-width:200px;background:var(--surface);
+    border:1px solid var(--outline);color:#C0C9D5;border-radius:11px;padding:11px 0;font-size:13px;font-weight:600}
   #v-touch .tbtn:active{background:var(--raised);color:var(--accent);border-color:var(--accent)}
-  #v-touch .tright{flex:0 0 auto;display:flex;flex-direction:column;gap:10px}
-  #v-touch .tdpad{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);
-    gap:8px;width:100%;max-width:230px;margin:0 auto;aspect-ratio:1/1}
-  #v-touch .tdpad .tkey{background:var(--surface);border:1px solid var(--outline);color:#C0C9D5;
-    border-radius:12px;font-size:17px;display:flex;align-items:center;justify-content:center}
-  #v-touch .tdpad .tkey.ok{font-size:13px;font-weight:600;background:#232B36;color:#C9D2DE}
-  #v-touch .tdpad .tkey:active{background:var(--accent-bg);color:var(--accent);border-color:var(--accent)}
-  #v-touch .tdpad [data-tkey=up]{grid-area:1/2}
-  #v-touch .tdpad [data-tkey=left]{grid-area:2/1}
-  #v-touch .tdpad [data-tkey=center]{grid-area:2/2}
-  #v-touch .tdpad [data-tkey=right]{grid-area:2/3}
-  #v-touch .tdpad [data-tkey=down]{grid-area:3/2}
+  #v-touch .tright{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:12px}
+  /* 圆形方向轮盘：和「遥控」页那只有一圈圆边、按键本身也是圆的 */
+  #v-touch .twheel{width:200px;height:200px;border-radius:50%;border:1px solid #26303C;
+    display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);
+    align-items:center;justify-items:center;
+    background:radial-gradient(circle at 50% 50%,rgba(255,255,255,.035),transparent 72%)}
+  #v-touch .twheel button{width:58px;height:58px;border-radius:50%;background:var(--surface);
+    border:1px solid var(--outline);color:#98A6B8;font-size:17px;
+    display:flex;align-items:center;justify-content:center}
+  #v-touch .twheel button.ok{width:66px;height:66px;font-size:13px;font-weight:600;background:#232B36;color:#C9D2DE}
+  #v-touch .twheel button:active{background:var(--accent-bg);color:var(--accent);border-color:var(--accent)}
   #v-touch .trow{display:flex;gap:8px}
   #v-touch .thint{font-size:11px;color:var(--dim);text-align:center;flex:0 0 auto;line-height:1.5}
   /* 横屏（全屏）：左边触控板、右边方向键并排 */
   @media (orientation:landscape){
     #v-touch .tlayout{flex-direction:row;align-items:stretch}
-    #v-touch .tleft{flex:1 1 auto}
-    #v-touch .tright{flex:0 0 200px;justify-content:center}
-    /* 横屏竖向只剩 ~400px：方向键按可用高度收一档，底部提示让位（竖屏才显示） */
-    #v-touch .tdpad{max-width:none;width:100%;max-height:min(52vh,200px)}
+    #v-touch .tleft{flex:1 1 auto;order:1}
+    #v-touch .tright{flex:0 0 210px;order:2;justify-content:center}
+    /* 横屏竖向只剩 ~400px：轮盘收到 180px，提示行让位避免裁切 */
+    #v-touch .twheel{width:180px;height:180px}
+    #v-touch .twheel button{width:50px;height:50px}
+    #v-touch .twheel button.ok{width:58px;height:58px}
     #v-touch .thint{display:none}
-    #v-touch .padsens{margin-top:2px}
   }
   .padsens{width:100%;max-width:340px;margin:8px auto 0;display:flex;align-items:center;gap:10px;font-size:11px;color:var(--dim)}
   .padsens span{flex:0 0 auto}
@@ -444,21 +448,17 @@
   <!-- 遥控模式（方向键 + 搜索 + 继续观看） -->
   <section class="view" id="v-touch">
   <div class="tlayout">
+    <div class="tright">
+      <div class="twheel">
+        <span></span><button data-tkey="up">↑</button><span></span>
+        <button data-tkey="left">←</button><button class="ok" data-tkey="center">确认</button><button data-tkey="right">→</button>
+        <span></span><button data-tkey="down">↓</button><span></span>
+      </div>
+      <button class="tbtn" id="t-back">返回</button>
+    </div>
     <div class="tleft">
       <div class="tpad" id="tpad"><span class="tdot"></span></div>
       <div class="padsens"><span>指针速度</span><input id="padsens" type="range" min="0.4" max="3" step="0.1" value="1"><b id="padsensv">1.0×</b></div>
-    </div>
-    <div class="tright">
-      <div class="tdpad">
-        <button class="tkey" data-tkey="up">↑</button>
-        <button class="tkey" data-tkey="left">←</button>
-        <button class="tkey ok" data-tkey="center">确认</button>
-        <button class="tkey" data-tkey="right">→</button>
-        <button class="tkey" data-tkey="down">↓</button>
-      </div>
-      <div class="trow">
-        <button class="tbtn" id="t-back">返回</button>
-      </div>
       <div class="thint" id="thint">单指滑动移动光标 · 轻点=确认 · 双指上下滑翻页</div>
     </div>
   </div>
@@ -1153,8 +1153,8 @@
     renderMode();
   };
   $("seg-browse").onclick = function(){
-    // 电视没在播放时本来就是浏览形态，不必记偏好；否则电视一开播就回不到面板
-    if(!snap || snap.source === "NONE") return;
+    // 这里必须无条件切过去：以前「电视没在播」就直接 return，点了没反应，
+    // 用户只能再点一次「触摸」退回默认形态（2026-12-12 反馈）
     userMode = "browse";
     renderMode();
   };
