@@ -9261,6 +9261,30 @@ class MainActivity: Activity() {
     private val pointerIdleHide=object: Runnable {
         override fun run() { hidePointerCursor() }
     }
+    /**
+     * 绝对指向：按屏幕比例直接摆放光标（陀螺仪用）。
+     *
+     * 与相对位移的区别：相对位移靠电视端累加，一次丢包或一次死区就把偏差永久留在光标上；
+     * 绝对指向每帧都给目标位置，误差不累积，抬手就能指到角落。
+     */
+    private fun remotePointerAbs(cmd: RemoteCommand.PointerAbs): Boolean {
+        val host=if(::overlay.isInitialized) overlay else root
+        val w=host.width.takeIf { it>0 } ?: resources.displayMetrics.widthPixels
+        val h=host.height.takeIf { it>0 } ?: resources.displayMetrics.heightPixels
+        pointerX=cmd.x*w; pointerY=cmd.y*h
+        val cursor=ensurePointerCursor()
+        val size=pointerCursorSize()
+        cursor.x=(pointerX-size/2f).coerceIn(0f,(w-size).toFloat())
+        cursor.y=(pointerY-size/2f).coerceIn(0f,(h-size).toFloat())
+        cursor.visibility=View.VISIBLE
+        schedulePointerHide()
+        val loc=IntArray(2); host.getLocationOnScreen(loc)
+        val target=focusableAt(root,pointerX+loc[0],pointerY+loc[1])
+            ?: nearestFocusable(root,pointerX+loc[0],pointerY+loc[1],minOf(w,h)*0.16f)
+        if(target!=null && !target.hasFocus()) target.requestFocus()
+        return true
+    }
+
     private fun hidePointerCursor() {
         main.removeCallbacks(pointerIdleHide)
         pointerCursor?.visibility=View.GONE
@@ -9441,6 +9465,7 @@ class MainActivity: Activity() {
         is RemoteCommand.Watch -> remoteWatch(cmd.query,cmd.episode)
         is RemoteCommand.Say -> remoteSay(cmd.text)
         is RemoteCommand.Pointer -> remotePointer(cmd)
+        is RemoteCommand.PointerAbs -> remotePointerAbs(cmd)
         is RemoteCommand.Dpad -> { hidePointerCursor(); remoteController.navigate(cmd) }
         else -> if(cmd.isPlayback) remoteTarget()?.apply(cmd)==true else remoteController.navigate(cmd)
     }
@@ -9908,6 +9933,7 @@ class MainActivity: Activity() {
             is RemoteCommand.Say -> remoteSay(cmd.text)
             is RemoteCommand.Act -> remoteAct(cmd)
             is RemoteCommand.Pointer -> remotePointer(cmd)
+            is RemoteCommand.PointerAbs -> remotePointerAbs(cmd)
             is RemoteCommand.Dpad -> { hidePointerCursor(); navigate(cmd) }
             else -> false
         }

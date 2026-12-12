@@ -1100,7 +1100,11 @@
       var el = document.getElementById("padsens");
       return el ? (parseFloat(el.value) || 1) : 1;
     }
-    // App 把位移回灌到这里，直接走 page 自己的 pointer 命令（节流在 App 侧做）
+    // App 回灌绝对位置（0..1 屏幕比例）：直接调 pointer-abs，不再走累加的相对位移
+    window.__hgGyroAbs = function(x, y){
+      if(on) send({ cmd: "pointer-abs", x: x, y: y });
+    };
+    // 旧版 App 只发相对位移，保留兼容，别让老包一片空白
     window.__hgGyro = function(dx, dy){
       if(on) send({ cmd: "pointer", dx: dx, dy: dy });
     };
