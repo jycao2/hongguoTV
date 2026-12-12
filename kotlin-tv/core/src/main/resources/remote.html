@@ -675,7 +675,8 @@
     if(!prev || prev.title !== s.title || prev.source !== s.source) lastEpisodes = null;
     if(expectPlay && s.source !== "NONE"){
       expectPlay = false;
-      userMode = null;
+      // 触摸形态是「想用手机指着点」，开播后不该被自动收回遥控页
+      if(userMode !== "touch") userMode = null;
     }
     renderPanel();
     renderMode();
@@ -684,8 +685,9 @@
   function renderMode(){
     var controllable = !!snap && snap.source !== "NONE";
     // 三态：遥控（播放中默认）/ 浏览 / 触摸；电视没在播放时不能切到遥控
-    var mode = !controllable ? "browse"
-      : (userMode === "browse" ? "browse" : (userMode === "touch" ? "touch" : "panel"));
+    // 触摸是用户显式选的形态，与「电视有没有在播」无关：电视停在首页也要能用它点卡片
+    var mode = (userMode === "touch" ? "touch"
+      : (!controllable ? "browse" : (userMode === "browse" ? "browse" : "panel")));
     var browse = mode !== "panel";
     views.panel.classList.toggle("on", mode === "panel");
     views.browse.classList.toggle("on", mode === "browse");
