@@ -195,6 +195,11 @@
   #v-touch .tbtn{flex:0 0 auto;width:100%;max-width:200px;background:var(--surface);
     border:1px solid var(--outline);color:#C0C9D5;border-radius:11px;padding:11px 0;font-size:13px;font-weight:600}
   #v-touch .tbtn:active{background:var(--raised);color:var(--accent);border-color:var(--accent)}
+  #v-touch .gyrobar{display:flex;gap:8px;flex:0 0 auto;padding-bottom:10px}
+  #v-touch .gyrobar[hidden]{display:none}
+  #v-touch .gbtn{background:var(--surface);border:1px solid var(--outline);color:#C0C9D5;
+    border-radius:11px;padding:9px 14px;font-size:12.5px;font-weight:600}
+  #v-touch .gbtn.on{background:var(--accent-bg);border-color:var(--accent);color:var(--accent)}
   /* 方向盘与按键直接用浏览页那套 .pad / .keys，只调尺寸，不自造样式 */
   #v-touch .tright{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:14px}
   #v-touch .tright .keys{justify-content:center}
@@ -453,6 +458,11 @@
 
   <!-- 遥控模式（方向键 + 搜索 + 继续观看） -->
   <section class="view" id="v-touch">
+  <!-- 只有红果遥控 App 的 WebView 注入了 HongguoRemote 才显示：浏览器里读不到传感器 -->
+  <div class="gyrobar" id="gyrobar" hidden>
+    <button class="gbtn" id="gyro-sw">陀螺仪</button>
+    <button class="gbtn" id="gyro-center">归中</button>
+  </div>
   <div class="tlayout">
     <div class="tright">
       <div class="pad">
@@ -1073,6 +1083,41 @@
     strip.addEventListener("pointercancel", end);
   })();
   $("t-back").onclick = function(){ send({ cmd: "back" }); };
+
+  // 陀螺仪（空中鼠标）：只有红果遥控 App 的 WebView 注入了 HongguoRemote 才启用，
+  // 手机浏览器读不到传感器（http 页面不是安全上下文），所以这里能力检测后整块隐藏。
+  (function(){
+    var api = window.HongguoRemote;
+    if(!api || typeof api.gyroSupported !== "function" || !api.gyroSupported || !api.gyroSupported()) return;
+    var bar = document.getElementById("gyrobar");
+    var sw = document.getElementById("gyro-sw");
+    var center = document.getElementById("gyro-center");
+    var hint = document.getElementById("thint");
+    if(!bar || !sw) return;
+    bar.hidden = false;
+    var on = false;
+    function sens(){
+      var el = document.getElementById("padsens");
+      return el ? (parseFloat(el.value) || 1) : 1;
+    }
+    // App 把位移回灌到这里，直接走 page 自己的 pointer 命令（节流在 App 侧做）
+    window.__hgGyro = function(dx, dy){
+      if(on) send({ cmd: "pointer", dx: dx, dy: dy });
+    };
+    sw.onclick = function(){
+      on = !on;
+      if(on) api.startGyro(sens()); else api.stopGyro();
+      sw.classList.toggle("on", on);
+      sw.textContent = on ? "陀螺仪 · 开" : "陀螺仪";
+      if(hint) hint.textContent = on
+        ? "移动手机指屏，光标跟手 · 轻点=确认"
+        : "单指滑动移动光标 · 轻点=确认 · 双指上下滑翻页";
+    };
+    center.onclick = function(){ api.recenter(); };
+    // 灵敏度滑杆改动时同步给 App（陀螺仪开着才需要重设）
+    var sensEl = document.getElementById("padsens");
+    if(sensEl) sensEl.addEventListener("input", function(){ if(on) api.startGyro(sens()); });
+  })();
   // 菜单双语义，与电视实体遥控器一致：单击走「菜单键行为」设置的动作，长按 500ms 呼出快捷面板。
   // 触摸端用 touchstart 计时并 preventDefault（阻止浏览器补发 click 造成双发）；
   // 桌面端没有 touch 事件，click 兜底。电视没在播放时按钮已置灰，不发无效命令。
