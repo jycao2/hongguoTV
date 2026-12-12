@@ -177,6 +177,14 @@
   #v-touch .tpad .tdot::before,#v-touch .tpad .tdot::after{content:"";position:absolute;background:rgba(255,255,255,.28)}
   #v-touch .tpad .tdot::before{left:50%;top:0;width:1px;height:100%}
   #v-touch .tpad .tdot::after{top:50%;left:0;height:1px;width:100%}
+  /* 右侧竖条：上下拖动 = 整页翻（发 dpad 上/下），拇指块跟着手指走 */
+  #v-touch .tscroll{position:absolute;right:8px;top:14px;bottom:14px;width:26px;border-radius:13px;
+    background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);
+    display:flex;align-items:center;justify-content:center;touch-action:none;overflow:hidden}
+  #v-touch .tscroll .tthumb{width:20px;height:44px;border-radius:10px;background:rgba(255,255,255,.10);
+    transform:translateY(0);transition:background .12s}
+  #v-touch .tscroll.on{border-color:rgba(255,137,100,.45)}
+  #v-touch .tscroll.on .tthumb{background:rgba(255,137,100,.45)}
   /* 返回键在竖向容器里：必须给宽度，flex:1 在 column 方向作用于高度，会把宽度压成文字宽度 */
   #v-touch .tbtn{flex:0 0 auto;width:100%;max-width:200px;background:var(--surface);
     border:1px solid var(--outline);color:#C0C9D5;border-radius:11px;padding:11px 0;font-size:13px;font-weight:600}
@@ -455,7 +463,10 @@
       <div class="keys"><button id="t-back">返回</button></div>
     </div>
     <div class="tleft">
-      <div class="tpad" id="tpad"><span class="tdot"></span></div>
+      <div class="tpad" id="tpad">
+        <span class="tdot"></span>
+        <div class="tscroll" id="tscroll"><span class="tthumb" id="tthumb"></span></div>
+      </div>
       <div class="padsens"><span>指针速度</span><input id="padsens" type="range" min="0.4" max="3" step="0.1" value="1"><b id="padsensv">1.0×</b></div>
       <div class="thint" id="thint">单指滑动移动光标 · 轻点=确认 · 双指上下滑翻页</div>
     </div>
@@ -1017,6 +1028,44 @@
 
   $("k-back").onclick = function(){ send({ cmd: "back" }); };
   // 触摸页的返回：同一个语义，只是另一处入口
+
+
+  // 触控板右侧竖条：拖动翻页。每 40px 发一次 dpad 上/下，间隔≥140ms（避开 20 次/秒限流）
+  (function(){
+    var strip = document.getElementById("tscroll");
+    var thumb = document.getElementById("tthumb");
+    if(!strip || !thumb) return;
+    var dragging = false, lastY = 0, acc = 0, at = 0, thumbY = 0;
+    strip.addEventListener("pointerdown", function(e){
+      // 必须挡住，否则会冒泡到触控板变成「移动光标」
+      e.stopPropagation(); e.preventDefault();
+      try { strip.setPointerCapture(e.pointerId); } catch(_) {}
+      dragging = true; lastY = e.clientY; acc = 0; thumbY = 0;
+      strip.classList.add("on");
+    });
+    strip.addEventListener("pointermove", function(e){
+      if(!dragging) return;
+      e.stopPropagation();
+      var dy = e.clientY - lastY; lastY = e.clientY; acc += dy;
+      // 滑块在条内跟手，最多到条的一半高
+      var half = Math.max(0, (strip.clientHeight - thumb.offsetHeight) / 2);
+      thumbY = Math.max(-half, Math.min(half, thumbY + dy));
+      thumb.style.transform = "translateY(" + thumbY + "px)";
+      var now = Date.now();
+      if(Math.abs(acc) >= 40 && now - at >= 140){
+        send({ cmd: "dpad", key: acc > 0 ? "down" : "up" });
+        acc = 0; at = now;
+      }
+    });
+    function end(e){
+      if(!dragging) return;
+      dragging = false; acc = 0;
+      strip.classList.remove("on");
+      thumb.style.transform = "translateY(0)";
+    }
+    strip.addEventListener("pointerup", end);
+    strip.addEventListener("pointercancel", end);
+  })();
   $("t-back").onclick = function(){ send({ cmd: "back" }); };
   // 菜单双语义，与电视实体遥控器一致：单击走「菜单键行为」设置的动作，长按 500ms 呼出快捷面板。
   // 触摸端用 touchstart 计时并 preventDefault（阻止浏览器补发 click 造成双发）；
