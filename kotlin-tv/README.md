@@ -11,6 +11,12 @@
 - 手机遥控端：[hongguoTV-remote](https://github.com/jycao2/hongguoTV-remote)（扫码录入并管理电视入口；遥控页面与按键逻辑内置在本 APK）
 - 问题反馈与功能建议：请到 [hongguoTV-updates issues](https://github.com/jycao2/hongguoTV-updates/issues) 提交（该仓库同时承载版本更新与下载）
 
+## 0.37.5 新增与修复
+
+- **遥控页新增「触摸」分页**：手机当触控板，滑动移动光标、轻点确认、双指翻页，灵敏度 0.4×~3.0× 可调，横屏自动左右分栏，右侧可拖滚动条。触摸是单独一页，不会因为电视没在播就被切回浏览。
+- **新增「指向模式」，仅限配套 App（[hongguoTV-remote](https://github.com/jycao2/hongguoTV-remote)）使用**：手机变空中鼠标，指哪到哪、抬手即达屏幕角落；开启时隐藏触控板、方向轮盘居中并锁定竖屏，切走页面自动关闭。网页版用不了——浏览器在 http 页面读不到传感器，App 包在 [hongguoTV-remote Releases](https://github.com/jycao2/hongguoTV-remote/releases/latest) 下载。
+- **体验修复**：移动光标不再周期性卡顿（遥控命令限流 20 → 60 次/秒）；播放中每 30 秒上报一次用户活动，不再被电视或容器的屏保盖住画面（issue #55）。
+
 ## 0.37.4 新增与修复
 
 - **遥控器能走通整个顶栏**：「我的 / 快传 / 遥控 / 设置」不再卡在「排行榜」按不过去（issue #54）。顶栏的左右焦点链此前按固定顺序连接，中间夹着「本地库」「片源」两个可隐藏的入口；隐藏后焦点指向一个不可见控件，系统的焦点搜索直接返回空，右侧各项全部够不到。现在只把可见的入口连成一条链，隐藏的自动跳过。
@@ -526,7 +532,7 @@ keyPassword=your-password
 
 ```sh
 ./scripts/build-kotlin.sh
-# 输出：outputs/hongguotv-kotlin-0.37.4-android8.apk（单包，minSdk 21，Android 5.0+ 通用；文件名不带 +构建号）
+# 输出：outputs/hongguotv-kotlin-0.37.5-android8.apk（单包，minSdk 21，Android 5.0+ 通用；文件名不带 +构建号）
 # 文件名沿用 -android8.apk 只为兼容既有下载链接与客户端解析，它同时支持 Android 5-7。
 ```
 
