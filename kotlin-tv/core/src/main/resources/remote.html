@@ -195,9 +195,16 @@
   #v-touch .tbtn{flex:0 0 auto;width:100%;max-width:200px;background:var(--surface);
     border:1px solid var(--outline);color:#C0C9D5;border-radius:11px;padding:11px 0;font-size:13px;font-weight:600}
   #v-touch .tbtn:active{background:var(--raised);color:var(--accent);border-color:var(--accent)}
-  #v-touch .gyrobar{display:flex;align-items:center;gap:10px;flex:0 0 auto;padding:2px 2px 12px}
+  /* 指向模式开关做成设置项卡片：标题 + 说明 + 右侧开关 */
+  #v-touch .gyrobar{display:flex;align-items:center;gap:12px;flex:0 0 auto;
+    background:var(--surface);border:1px solid var(--outline);border-radius:14px;
+    padding:12px 14px;margin-bottom:14px;transition:background .18s ease,border-color .18s ease}
   #v-touch .gyrobar[hidden]{display:none}
-  #v-touch .glabel{font-size:13px;color:var(--muted);letter-spacing:.02em}
+  #v-touch .gyrobar.on{background:var(--accent-bg);border-color:rgba(255,137,100,.45)}
+  #v-touch .gtext{display:flex;flex-direction:column;gap:3px;flex:1 1 auto;min-width:0}
+  #v-touch .glabel{font-size:14px;color:var(--text);font-weight:600;letter-spacing:.01em}
+  #v-touch .gyrobar.on .glabel{color:var(--accent)}
+  #v-touch .gsub{font-size:11.5px;color:var(--dim);line-height:1.4}
   /* 系统风格开关：胶囊轨道 + 圆钮，开着时轨道用强调色 */
   #v-touch .gswitch{position:relative;width:44px;height:26px;border-radius:13px;padding:0;
     background:var(--surface);border:1px solid var(--outline);cursor:pointer;
@@ -206,14 +213,26 @@
     background:#8C99A8;transition:transform .18s ease,background .18s ease}
   #v-touch .gswitch.on{background:var(--accent);border-color:var(--accent)}
   #v-touch .gswitch.on::after{transform:translateX(18px);background:#fff}
-  /* 指向模式：下方的触控板整块收起，方向轮盘居中 */
+  /* 指向模式：下方的触控板整块收起，方向轮盘居中并带一圈柔光 */
   #v-touch.gyro-on .tleft{display:none}
   #v-touch.gyro-on .tlayout{align-items:center;justify-content:center;flex-direction:column}
-  #v-touch.gyro-on .tright{gap:18px}
+  #v-touch.gyro-on .tright{gap:20px;position:relative}
+  /* 指向模式的引导语：平时不占位 */
+  #v-touch .gcaption{display:none;font-size:12px;color:var(--dim);text-align:center;letter-spacing:.02em}
+  #v-touch.gyro-on .gcaption{display:block}
+  #v-touch.gyro-on .pad{width:232px;height:232px}
+  #v-touch.gyro-on .pad button{width:56px;height:56px}
+  #v-touch.gyro-on .pad .ok{width:66px;height:66px}
+  #v-touch.gyro-on .tright::before{content:"";position:absolute;left:50%;top:50%;width:340px;height:340px;
+    transform:translate(-50%,-50%);border-radius:50%;pointer-events:none;
+    background:radial-gradient(circle,rgba(255,137,100,.10) 0%,rgba(255,137,100,.035) 46%,transparent 72%)}
   /* 方向盘与按键直接用浏览页那套 .pad / .keys，只调尺寸，不自造样式 */
   #v-touch .tright{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:14px}
   #v-touch .tright .keys{justify-content:center}
-  #v-touch .thint{font-size:11px;color:var(--dim);text-align:center;flex:0 0 auto;line-height:1.5}
+  #v-touch .thint{display:flex;align-items:center;justify-content:center;gap:6px;
+    font-size:11px;color:var(--dim);text-align:center;flex:0 0 auto;line-height:1.5;padding-top:6px}
+  #v-touch .thint::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--dim);flex:0 0 auto}
+  #v-touch.gyro-on .thint::before{background:var(--ok);box-shadow:0 0 0 3px rgba(76,195,138,.12)}
   /* 横屏（全屏）：左边触控板、右边方向键并排 */
   @media (orientation:landscape){
     #v-touch .tlayout{flex-direction:row;align-items:stretch}
@@ -223,6 +242,13 @@
     #v-touch .pad{width:180px;height:180px}
     #v-touch .pad button{width:44px;height:44px}
     #v-touch .pad .ok{width:52px;height:52px}
+    /* 指向模式在横屏也要收一档，否则轮盘+返回会把底部顶出屏幕 */
+    #v-touch.gyro-on .pad{width:150px;height:150px}
+    #v-touch.gyro-on .pad button{width:38px;height:38px}
+    #v-touch.gyro-on .pad .ok{width:46px;height:46px}
+    #v-touch.gyro-on .tright{gap:12px}
+    #v-touch.gyro-on .tright::before{width:250px;height:250px}
+    #v-touch.gyro-on .gcaption{display:none}
     #v-touch .thint{display:none}
   }
   .padsens{width:100%;max-width:340px;margin:8px auto 0;display:flex;align-items:center;gap:10px;font-size:11px;color:var(--dim)}
@@ -470,11 +496,15 @@
   <section class="view" id="v-touch">
   <!-- 只有红果遥控 App 的 WebView 注入了 HongguoRemote 才显示：浏览器里读不到传感器 -->
   <div class="gyrobar" id="gyrobar" hidden>
-    <span class="glabel">指向模式</span>
+    <div class="gtext">
+      <span class="glabel">指向模式</span>
+      <span class="gsub">移动手机指向屏幕，轻点即确认</span>
+    </div>
     <button class="gswitch" id="gyro-sw" role="switch" aria-checked="false" aria-label="指向模式"></button>
   </div>
   <div class="tlayout">
     <div class="tright">
+      <div class="gcaption" id="gcaption">举起手机，指向你想去的方向</div>
       <div class="pad">
         <span></span>
         <button data-key="up"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 6-6 6 6"/></svg></button>
@@ -1128,6 +1158,7 @@
       sw.classList.toggle("on", on);
       sw.setAttribute("aria-checked", on ? "true" : "false");
       view.classList.toggle("gyro-on", on);
+      bar.classList.toggle("on", on);
       if(hint) hint.textContent = on ? GYRO_HINT : DEFAULT_HINT;
     }
     window.__hgGyroAbs = function(x, y){
@@ -1145,9 +1176,9 @@
       if(dx || dy) send({ cmd: "pointer", dx: dx, dy: dy });
     };
     // 诊断：App 每 12 帧回灌一次帧数（数字不动 = 传感器没跑起来）
-    window.__hgGyroDbg = function(n, x, y){
+    window.__hgGyroDbg = function(n){
       if(!on || !hint) return;
-      hint.textContent = "指向模式 · 已接收 " + n + " 帧 · " + Math.round(x * 100) + "% , " + Math.round(y * 100) + "%";
+      hint.textContent = "指向中 · 已接收 " + n + " 帧";
     };
     // 旧版 App 只发相对位移，保留兼容
     window.__hgGyro = function(dx, dy){
