@@ -837,6 +837,13 @@
     views.panel.classList.toggle("on", mode === "panel");
     views.browse.classList.toggle("on", mode === "browse");
     views.touch.classList.toggle("on", mode === "touch");
+    // 离开触摸页：指向模式必须停（否则传感器还在发位置，光标会跑到遥控/播放页上），
+    // 并把电视上的光标立刻收掉
+    if(lastMode === "touch" && mode !== "touch"){
+      if(window.__hgStopPointerMode) window.__hgStopPointerMode();
+      send({ cmd: "pointer", hide: true });
+    }
+    lastMode = mode;
     // 只在形态真的切换时收抽屉。播放中位置变化每 400ms 推一帧快照，
     // 无条件关会让选集抽屉刚打开就被下一帧关掉，看起来像「点了没反应」。
     if(showingBrowse !== null && showingBrowse !== browse){
@@ -883,6 +890,8 @@
     previousMode = browse ? "browse" : "panel";
   }
   var previousMode = null;
+  /** 上一次的形态（遥控/浏览/触摸），用于判断「离开触摸页」。 */
+  var lastMode = null;
   // 上一次渲染时的形态。用来区分「形态切换」和「又收到一帧快照」——抽屉只在切换时收。
   var showingBrowse = null;
   // 「继续观看」只在进入浏览形态时拉一次。不能用 previousMode 判断：
@@ -1194,11 +1203,15 @@
       } else {
         api.stopGyro();
         if(api.lockOrientation) api.lockOrientation(false);
+        // 关掉就立刻藏起来，不用等 3 秒自动隐藏
+        send({ cmd: "pointer", hide: true });
       }
       paint();
     };
     var sensEl = document.getElementById("padsens");
     if(sensEl) sensEl.addEventListener("input", function(){ if(on) api.startGyro(sens()); });
+    // 切走触摸页时由 renderMode 调用：关掉传感器、解锁竖屏、把开关复位
+    window.__hgStopPointerMode = function(){ if(on) sw.click(); };
     paint();
   })();
   // 菜单双语义，与电视实体遥控器一致：单击走「菜单键行为」设置的动作，长按 500ms 呼出快捷面板。

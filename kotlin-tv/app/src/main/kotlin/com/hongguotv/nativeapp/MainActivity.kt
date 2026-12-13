@@ -9425,6 +9425,8 @@ class MainActivity: Activity() {
         if(pointerX.isNaN()) { pointerX=w/2f; pointerY=h/2f }
         // 归中：直接回屏幕中心（手机端按「归中」时应有可见反馈，只重置姿态看着像没反应）
         if(cmd.center) { pointerX=w/2f; pointerY=h/2f }
+        // 切走触摸/指向模式：立刻收起光标，别让它在别的页面上继续挂着
+        if(cmd.hide) { hidePointerCursor(); return true }
         if(!cmd.tap && !cmd.center) {
             // 0.22 屏：手机滑一屏大约走完整个电视屏幕，比 1:1 映射好控
             val step=minOf(w,h)*0.22f

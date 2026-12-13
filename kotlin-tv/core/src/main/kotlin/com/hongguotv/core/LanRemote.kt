@@ -79,8 +79,10 @@ sealed class RemoteCommand {
         val dx: Float,
         val dy: Float,
         val tap: Boolean,
-        /** 归中：把光标直接放回屏幕中心（手机端「归中」按钮用），此时 dx/dy 忽略。 */
-        val center: Boolean = false
+        /** 归中：把光标直接放回屏幕中心，此时 dx/dy 忽略。 */
+        val center: Boolean = false,
+        /** 隐藏光标：切走触摸/指向模式时立刻收起，不等 3 秒自动隐藏。 */
+        val hide: Boolean = false
     ) : RemoteCommand()
 
     /**
@@ -357,8 +359,8 @@ object RemoteProtocol {
                 when {
                     dx.isNaN() || dy.isNaN() -> null
                     kotlin.math.abs(dx) > 1f || kotlin.math.abs(dy) > 1f -> null
-                    !tap && !center && dx == 0f && dy == 0f -> null
-                    else -> RemoteCommand.Pointer(dx, dy, tap, center)
+                    !tap && !center && !json.optBoolean("hide", false) && dx == 0f && dy == 0f -> null
+                    else -> RemoteCommand.Pointer(dx, dy, tap, center, json.optBoolean("hide", false))
                 }
             }
             "back" -> RemoteCommand.Back
