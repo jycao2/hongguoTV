@@ -195,11 +195,21 @@
   #v-touch .tbtn{flex:0 0 auto;width:100%;max-width:200px;background:var(--surface);
     border:1px solid var(--outline);color:#C0C9D5;border-radius:11px;padding:11px 0;font-size:13px;font-weight:600}
   #v-touch .tbtn:active{background:var(--raised);color:var(--accent);border-color:var(--accent)}
-  #v-touch .gyrobar{display:flex;gap:8px;flex:0 0 auto;padding-bottom:10px}
+  #v-touch .gyrobar{display:flex;align-items:center;gap:10px;flex:0 0 auto;padding:2px 2px 12px}
   #v-touch .gyrobar[hidden]{display:none}
-  #v-touch .gbtn{background:var(--surface);border:1px solid var(--outline);color:#C0C9D5;
-    border-radius:11px;padding:9px 14px;font-size:12.5px;font-weight:600}
-  #v-touch .gbtn.on{background:var(--accent-bg);border-color:var(--accent);color:var(--accent)}
+  #v-touch .glabel{font-size:13px;color:var(--muted);letter-spacing:.02em}
+  /* 系统风格开关：胶囊轨道 + 圆钮，开着时轨道用强调色 */
+  #v-touch .gswitch{position:relative;width:44px;height:26px;border-radius:13px;padding:0;
+    background:var(--surface);border:1px solid var(--outline);cursor:pointer;
+    transition:background .18s ease,border-color .18s ease}
+  #v-touch .gswitch::after{content:"";position:absolute;left:2px;top:2px;width:20px;height:20px;border-radius:50%;
+    background:#8C99A8;transition:transform .18s ease,background .18s ease}
+  #v-touch .gswitch.on{background:var(--accent);border-color:var(--accent)}
+  #v-touch .gswitch.on::after{transform:translateX(18px);background:#fff}
+  /* 指向模式：下方的触控板整块收起，方向轮盘居中 */
+  #v-touch.gyro-on .tleft{display:none}
+  #v-touch.gyro-on .tlayout{align-items:center;justify-content:center;flex-direction:column}
+  #v-touch.gyro-on .tright{gap:18px}
   /* 方向盘与按键直接用浏览页那套 .pad / .keys，只调尺寸，不自造样式 */
   #v-touch .tright{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:14px}
   #v-touch .tright .keys{justify-content:center}
@@ -460,8 +470,8 @@
   <section class="view" id="v-touch">
   <!-- 只有红果遥控 App 的 WebView 注入了 HongguoRemote 才显示：浏览器里读不到传感器 -->
   <div class="gyrobar" id="gyrobar" hidden>
-    <button class="gbtn" id="gyro-sw">陀螺仪</button>
-    <button class="gbtn" id="gyro-center">归中</button>
+    <span class="glabel">指向模式</span>
+    <button class="gswitch" id="gyro-sw" role="switch" aria-checked="false" aria-label="指向模式"></button>
   </div>
   <div class="tlayout">
     <div class="tright">
@@ -484,9 +494,9 @@
         <div class="tscroll" id="tscroll"><span class="tthumb" id="tthumb"></span></div>
       </div>
       <div class="padsens"><span>指针速度</span><input id="padsens" type="range" min="0.4" max="3" step="0.1" value="1"><b id="padsensv">1.0×</b></div>
-      <div class="thint" id="thint">单指滑动移动光标 · 轻点=确认 · 双指上下滑翻页</div>
     </div>
   </div>
+  <div class="thint" id="thint">单指滑动移动光标 · 轻点=确认 · 双指上下滑翻页</div>
 </section>
 
 <section class="view" id="v-browse">
@@ -1084,30 +1094,41 @@
   })();
   $("t-back").onclick = function(){ send({ cmd: "back" }); };
 
-  // 陀螺仪（空中鼠标）：只有红果遥控 App 的 WebView 注入了 HongguoRemote 才启用，
-  // 手机浏览器读不到传感器（http 页面不是安全上下文），所以这里能力检测后整块隐藏。
+  // 指向模式（陀螺仪）：只有红果遥控 App 的 WebView 注入了 HongguoRemote 才启用。
+  // 手机浏览器读不到传感器（http 页面不是安全上下文），所以能力检测后整块隐藏。
+  // 开启后：隐藏触控板、方向轮盘居中、App 侧锁定竖屏（横屏躺着拿手机也能指向）。
   (function(){
     var api = window.HongguoRemote;
-    if(!api || typeof api.gyroSupported !== "function" || !api.gyroSupported || !api.gyroSupported()) return;
+    if(!api || typeof api.gyroSupported !== "function" || !api.gyroSupported()) return;
     var bar = document.getElementById("gyrobar");
     var sw = document.getElementById("gyro-sw");
-    var center = document.getElementById("gyro-center");
+    var view = document.getElementById("v-touch");
     var hint = document.getElementById("thint");
-    if(!bar || !sw) return;
+    if(!bar || !sw || !view) return;
     bar.hidden = false;
+
     var on = false;
-    function sens(){
-      var el = document.getElementById("padsens");
-      return el ? (parseFloat(el.value) || 1) : 1;
-    }
-    // 老电视不一定认识 pointer-abs：先问 /caps，不支持就把「绝对位置差」折算成相对位移发回去，
-    // 否则装了新版 App 却连光标都不出现（2026-12-13 实踩）
+    var DEFAULT_HINT = "单指滑动移动光标 · 轻点=确认 · 双指上下滑翻页";
+    var GYRO_HINT = "移动手机指向屏幕 · 轻点=确认";
+
+    // 老电视不一定认识 pointer-abs：先问 /caps，不支持就把绝对位置差折算成相对位移
     var capsAbs = false;
     var lastAbsX = 0.5, lastAbsY = 0.5;
     if(token){
       fetch("/" + token + "/caps").then(function(r){ return r.ok ? r.json() : null; })
         .then(function(d){ capsAbs = !!(d && d.pointerAbs); })
         .catch(function(){});
+    }
+
+    function sens(){
+      var el = document.getElementById("padsens");
+      return el ? (parseFloat(el.value) || 1) : 1;
+    }
+    function paint(){
+      sw.classList.toggle("on", on);
+      sw.setAttribute("aria-checked", on ? "true" : "false");
+      view.classList.toggle("gyro-on", on);
+      if(hint) hint.textContent = on ? GYRO_HINT : DEFAULT_HINT;
     }
     window.__hgGyroAbs = function(x, y){
       if(!on) return;
@@ -1116,7 +1137,6 @@
         lastAbsX = x; lastAbsY = y;
         return;
       }
-      // 退回相对位移：1 单位 ≈ 0.22 屏，横向按 16:9 折算
       var dx = (x - lastAbsX) / 0.22;
       var dy = (y - lastAbsY) / 0.22;
       lastAbsX = x; lastAbsY = y;
@@ -1124,33 +1144,31 @@
       dy = Math.max(-1, Math.min(1, dy));
       if(dx || dy) send({ cmd: "pointer", dx: dx, dy: dy });
     };
-    // 诊断：App 每 12 帧回灌一次帧数，开陀螺仪后提示行会显示「已接收 N 帧」。
-    // 数字不动 = 传感器没跑起来（App 侧问题）；数字在涨但光标不动 = 发送/协议问题。
+    // 诊断：App 每 12 帧回灌一次帧数（数字不动 = 传感器没跑起来）
     window.__hgGyroDbg = function(n, x, y){
       if(!on || !hint) return;
-      hint.textContent = "陀螺仪已接收 " + n + " 帧 · 位置 " + Math.round(x * 100) + "% , " + Math.round(y * 100) + "%";
+      hint.textContent = "指向模式 · 已接收 " + n + " 帧 · " + Math.round(x * 100) + "% , " + Math.round(y * 100) + "%";
     };
-    // 旧版 App 只发相对位移，保留兼容，别让老包一片空白
+    // 旧版 App 只发相对位移，保留兼容
     window.__hgGyro = function(dx, dy){
       if(on) send({ cmd: "pointer", dx: dx, dy: dy });
     };
+
     sw.onclick = function(){
       on = !on;
-      if(on) api.startGyro(sens()); else api.stopGyro();
-      sw.classList.toggle("on", on);
-      sw.textContent = on ? "陀螺仪 · 开" : "陀螺仪";
-      if(hint) hint.textContent = on
-        ? "移动手机指屏，光标跟手 · 轻点=确认"
-        : "单指滑动移动光标 · 轻点=确认 · 双指上下滑翻页";
+      if(on){
+        api.startGyro(sens());
+        if(api.lockOrientation) api.lockOrientation(true);
+        lastAbsX = 0.5; lastAbsY = 0.5;
+      } else {
+        api.stopGyro();
+        if(api.lockOrientation) api.lockOrientation(false);
+      }
+      paint();
     };
-    center.onclick = function(){
-      // 两个动作：App 重置基准姿态 + 电视把光标拉回屏幕中心（只重置姿态的话看着没反应）
-      api.recenter();
-      send({ cmd: "pointer", center: true });
-    };
-    // 灵敏度滑杆改动时同步给 App（陀螺仪开着才需要重设）
     var sensEl = document.getElementById("padsens");
     if(sensEl) sensEl.addEventListener("input", function(){ if(on) api.startGyro(sens()); });
+    paint();
   })();
   // 菜单双语义，与电视实体遥控器一致：单击走「菜单键行为」设置的动作，长按 500ms 呼出快捷面板。
   // 触摸端用 touchstart 计时并 preventDefault（阻止浏览器补发 click 造成双发）；
