@@ -417,7 +417,7 @@ class MainActivity: Activity() {
         if(cur!=null && !detailEnriching && screen=="player" && !playError &&
             cur.related.isEmpty() && cur.sameName.isEmpty() && now-detailEnrichAt>60_000L) {
             detailEnriching=true; detailEnrichAt=now
-            work({ repository.detail(cur.series.id) }, { full ->
+            work({ repository.detail(cur.series) }, { full ->
                 detailEnriching=false
                 if(detail?.series?.id==full.series.id) detail=full
                 android.util.Log.i("HongguoTV","Detail enrich id=${full.series.id} related=${full.related.size} sameName=${full.sameName.size}")
@@ -2711,7 +2711,7 @@ class MainActivity: Activity() {
             // 揭幕后 openDetail 现场拉全量详情快 1-2 秒（用户 2026-11-18：首次进入偏慢）
             var revealed=false
             val revealOnce={ if(!revealed) { revealed=true; revealFreeFeed(startedAt) } }
-            work({ repository.detailFeed(series.id) },{ d ->
+            work({ repository.detailFeed(series) },{ d ->
                 recommendDetails[series.id]=d
                 // 揭幕前把本部续播集的地址也备好（用户 2026-11-23：首次进入偏慢）：
                 // 过渡动画还剩几百毫秒，正好并行打这一发取址；起播时 playEpisode 命中
@@ -3402,13 +3402,17 @@ class MainActivity: Activity() {
             onPick={ i -> val q=PlaybackQuality.options[i]; library.maxQuality=q; sessionQuality=null
                 downgradeEpisode=""; downgradeCount=0; decodeRetried=false
                 qualityButton.value="${q}P" })
-        lateinit var softQualityButton: SettingRow
-        softQualityButton=setting(playback,"软解清晰度  ·  ${library.softQuality}P",{ showSoftQualityPicker(softQualityButton) },
-            desc="bytevc2 软解档位的画质，默认 360P。老电视流畅优先，调高更清晰但更吃解码性能。")
-        withOptions(softQualityButton,
-            labels={ PlaybackQuality.softOptions.map { "${it}P" } },
-            selectedIndex={ PlaybackQuality.softOptions.indexOf(library.softQuality).coerceAtLeast(0) },
-            onPick={ i -> val q=PlaybackQuality.softOptions[i]; library.softQuality=q; softQualityButton.value="${q}P" })
+        // 软解清晰度只对带 libbvc2dec.so 的包有意义（只有我们自己的 vc2 测试包有；正式包/CI 包无解码器），
+        // 随包判断是否可用，普通包直接不显示这一项，避免用户看到一个永远不生效的设置（2026-12-17）。
+        if(Vc2.api.decoderAvailable) {
+            lateinit var softQualityButton: SettingRow
+            softQualityButton=setting(playback,"软解清晰度  ·  ${library.softQuality}P",{ showSoftQualityPicker(softQualityButton) },
+                desc="bytevc2 软解档位的画质，默认 360P。老电视流畅优先，调高更清晰但更吃解码性能。")
+            withOptions(softQualityButton,
+                labels={ PlaybackQuality.softOptions.map { "${it}P" } },
+                selectedIndex={ PlaybackQuality.softOptions.indexOf(library.softQuality).coerceAtLeast(0) },
+                onPick={ i -> val q=PlaybackQuality.softOptions[i]; library.softQuality=q; softQualityButton.value="${q}P" })
+        }
         lateinit var defaultSpeed: SettingRow
         defaultSpeed=setting(playback,"默认倍速  ·  ${PlaybackSpeed.label(library.playbackSpeed)}",{ showSpeedPicker(defaultSpeed,false) },
             desc="全局默认播放速度。播放页里可以临时调速，只对当前这部剧生效。")
@@ -4776,7 +4780,7 @@ class MainActivity: Activity() {
         if(preloaded!=null) apply(preloaded)
         // 起播只要「剧名 + 全集列表」：resume 与自由刷剧都用 detailFeed，跳过 detail() 里的
         // 「相关推荐 / 同名补季」扫描（实测算这两项白花约 2 秒，且只有详情页会用到）。
-        else work({ if(recommendMode || resume) repository.detailFeed(series.id) else repository.detail(series.id) }, apply, { problem ->
+        else work({ if(recommendMode || resume) repository.detailFeed(series) else repository.detail(series) }, apply, { problem ->
             android.util.Log.i("HongguoTV","Detail timing id=${series.id} resume=$resume FAILED took=${android.os.SystemClock.elapsedRealtime()-detailStartedAt}ms")
             // 详情都没取到：过渡层留着只会一直转圈盖住错误页
             releaseFreeze()
@@ -4798,7 +4802,7 @@ class MainActivity: Activity() {
                 cachedFull!=null && cachedFull!==data -> { detail=cachedFull; if(screen=="detail") showDetail(focusEpisode,focusPager) }
                 cachedFull==null && detailFullTriedFor!=data.series.id -> {
                     detailFullTriedFor=data.series.id
-                    work({ repository.detail(data.series.id) }, { full ->
+                    work({ repository.detail(data.series) }, { full ->
                         fullDetailCache[data.series.id]=full
                         if(full.series.id==detail?.series?.id) {
                             detail=full
@@ -6193,7 +6197,7 @@ class MainActivity: Activity() {
                 sessionQuality=lower; downgradeCount=0; decodeRetried=false
                 playEpisode(episodeIndex,retryPosition,retryAutoplay)
             }
-            // 已经是 480P（最低档）时上面那个按钮不会出现，但恰恰是这种片源，
+            // 已经是最低档时上面那个按钮不会出现，但恰恰是这种片源，
             // 用户最需要一个「换一档再试」的入口——所以固定摆一个能选全部档位的按钮。
             lateinit var pick: TextView
             pick=addButton(actions,"切换清晰度") { showQualityPicker(pick,true) }
@@ -9661,7 +9665,7 @@ class MainActivity: Activity() {
             // 没有剧集就进播放器等于把人扔进一个黑屏。这里把详情先取回来验一次，
             // 验不过就停在搜索页——结果已经摆在屏幕上了，点一下比猜可靠。
             val ready=hit?.let { (type,series) ->
-                runCatching { repository.detail(series.id) }.getOrNull()
+                runCatching { repository.detail(series) }.getOrNull()
                     ?.takeIf { it.episodes.isNotEmpty() }
                     ?.let { Triple(type,series,it) }
             }

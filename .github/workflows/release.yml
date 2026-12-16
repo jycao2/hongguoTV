@@ -32,13 +32,13 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
           echo "HONGGUOTV_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           echo "HONGGUOTV_VERSION_CODE=$((10600 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
-          echo "HONGGUOTV_VERSION_NAME=0.37.5+$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
-          echo "UPDATE_TAG=kotlin-v0.37.5-build.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "HONGGUOTV_VERSION_NAME=0.37.6+$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "UPDATE_TAG=kotlin-v0.37.6-build.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
           {
             echo "RELEASE_NOTES<<RELEASE_NOTES_END"
-            echo "**遥控页新增「触摸」**：手机当触控板，滑动移动、轻点确认、双指翻页"
-            echo "**新增「指向模式」，仅限配套 App 使用**：手机当空中鼠标，指哪到哪"
-            echo "**移动光标不再卡顿**，播放时也不再被屏保盖住"
+            echo "**修复点开剧集提示「暂时无法加载 / 页面没有内容数据」无法播放的问题**"
+            echo "**「默认清晰度」和播放中「清晰度」新增 360P 档**，老电视卡顿可选"
+            echo "**「软解清晰度」设置只在支持软解的安装包里显示**"
             echo "RELEASE_NOTES_END"
           } >> "$GITHUB_ENV"
       - name: Tests, release lint, and signed APK

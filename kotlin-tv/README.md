@@ -11,6 +11,12 @@
 - 手机遥控端：[hongguoTV-remote](https://github.com/jycao2/hongguoTV-remote)（扫码录入并管理电视入口；遥控页面与按键逻辑内置在本 APK）
 - 问题反馈与功能建议：请到 [hongguoTV-updates issues](https://github.com/jycao2/hongguoTV-updates/issues) 提交（该仓库同时承载版本更新与下载）
 
+## 0.37.6 新增与修复
+
+- **修复官网详情页加验证码后所有剧集点不进、无法播放**：官网 `/detail` 对 App 返回字节「验证码中间页」（不含 `_ROUTER_DATA`），进入详情即报「页面没有内容数据」。现在官网详情页不可用时改用「入口卡片已有的剧集信息 + 官方目录接口 `reading/bookapi/directory/all_items/v/` 的全量分集」拼出详情（与上游果映 TV 的 `resolveDetail` 同做法），相关推荐 / 同名季仍走官方 `plan` 接口；官网页面恢复后自动回到原路径。
+- **默认清晰度新增 360P 档**（issue #57）：设置「默认清晰度」与播放中「清晰度」面板新增 360P（实测片源含 360p 档），默认仍 1080P，老电视/盒子卡顿可按需选 360P。
+- **「软解清晰度」设置随包隐藏**：只在包内带软解解码器（`libbvc2dec.so`）时显示，普通安装包不再出现调了也不生效的选项。
+
 ## 0.37.5 新增与修复
 
 - **遥控页新增「触摸」分页**：手机当触控板，滑动移动光标、轻点确认、双指翻页，灵敏度 0.4×~3.0× 可调，横屏自动左右分栏，右侧可拖滚动条。触摸是单独一页，不会因为电视没在播就被切回浏览。
@@ -532,7 +538,7 @@ keyPassword=your-password
 
 ```sh
 ./scripts/build-kotlin.sh
-# 输出：outputs/hongguotv-kotlin-0.37.5-android8.apk（单包，minSdk 21，Android 5.0+ 通用；文件名不带 +构建号）
+# 输出：outputs/hongguotv-kotlin-0.37.6-android8.apk（单包，minSdk 21，Android 5.0+ 通用；文件名不带 +构建号）
 # 文件名沿用 -android8.apk 只为兼容既有下载链接与客户端解析，它同时支持 Android 5-7。
 ```
 

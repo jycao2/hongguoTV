@@ -562,29 +562,77 @@ open class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().con
         }
         return ids
     }
+    /**
+     * 官方 App 目录接口：`GET /reading/bookapi/directory/all_items/v/?book_id=…`
+     * 返回 `data.item_data_list[].item_id`，是当前完整且可播放的分集来源（上游果映 TV 同款）。
+     * 任一集缺失都不能跳过，否则集号和续播位置会错位；调用方据空列表回退。
+     */
+    private fun directoryEpisodes(seriesId: String): List<String> {
+        if(!seriesId.matches(Regex("[0-9]{1,30}"))) return emptyList()
+        val profile=runCatching { playbackSession.profile(http) }.getOrNull() ?: return emptyList()
+        val v=profile.values
+        if(v["iid"]==null || v["cdid"]==null || v["device_id"]==null) return emptyList()
+        fun vv(k:String,f:String)=v[k]?.takeIf{it.isNotBlank()}?:f
+        val values=linkedMapOf(
+            "aid" to "8662","app_name" to "novelread","version_code" to "74532","version_name" to "7.4.5.32",
+            "channel" to vv("channel","update_64"),"device_platform" to "android","device_type" to vv("device_type","25053RT47C"),
+            "device_brand" to vv("device_brand","Redmi"),"os_version" to vv("os_version","16"),"os_api" to vv("os_api","36"),
+            "iid" to v.getValue("iid"),"cdid" to v.getValue("cdid"),"device_id" to v.getValue("device_id"),"book_id" to seriesId)
+        for(host in listOf("https://api5-normal-sinfonlinea.fqnovel.com","https://api5-normal-sinfonlinec.fqnovel.com","https://api5-normal-hl.fqnovel.com")) {
+            try {
+                val signed=signer.sign("$host/reading/bookapi/directory/all_items/v/",values)
+                val builder=Request.Builder().url(signed.url)
+                signed.headers.forEach { (k,value)-> builder.header(k,value) }
+                val txt=RequestScope.execute(http.newCall(builder.get().build())) { r ->
+                    if(!r.isSuccessful) throw IOException("HTTP ${r.code}")
+                    r.body?.string().orEmpty()
+                }
+                if(txt.isBlank()) continue
+                val root=JSONObject(txt)
+                if(root.optInt("code",-1)!=0) continue
+                val list=root.optJSONObject("data")?.optJSONArray("item_data_list") ?: continue
+                val ids=(0 until list.length()).map { list.optJSONObject(it)?.optString("item_id","") ?: "" }
+                if(ids.isEmpty() || ids.any { it.isEmpty() || !it.matches(EPISODE_ID) } || ids.distinct().size!=ids.size) continue
+                return ids
+            } catch (e: Exception) { if(Thread.currentThread().isInterrupted) throw e }
+        }
+        return emptyList()
+    }
     /** 详情公共部分：剧集列表 + 卡片 + 社交数；related/sameName 只有完整详情才需要（两者都要联网）。
      *  [withFullEpisodes] 仅详情页传 true：官网匿名页只下发前 3 集，官方 detail 接口能补全；
-     *  feed 的 [detailLite] 不需要全量（起播只要第一集），避免滑一部剧就打一发官方接口。 */
-    private fun detailCommon(id: String, withFullEpisodes: Boolean = false): Triple<Detail, String, JSONObject> {
+     *  [known] 是入口卡片已有的剧集信息：官网详情页不可用时用它 + 目录接口分集拼出详情。
+     *  2026-12-17 起官网 `/detail` 对 App 返回字节「验证码中间页」，不再含 `_ROUTER_DATA`。 */
+    private fun detailCommon(id: String, withFullEpisodes: Boolean = false, known: Series? = null): Triple<Detail, String, JSONObject> {
         require(id.matches(Regex("[0-9]{1,30}")))
-        // 404 大多是「已官宣未上线」的季（官方 plan feed 会列出、但网页详情页还没建），
-        // 报成网络错误会误导用户去检查网络（2026-11-22 公路求生榜第四季实测）。
-        val html=runCatching { text("$site/detail?series_id=$id") }.getOrElse { e->
-            throw IOException(if(e.message.orEmpty().contains("HTTP 404")) "该季暂未上线，等官方放出后再来" else e.message, e)
+        val parsed=runCatching {
+            // 404 大多是「已官宣未上线」的季（官方 plan feed 会列出、但网页详情页还没建），
+            // 报成网络错误会误导用户去检查网络（2026-11-22 公路求生榜第四季实测）。
+            val html=try { text("$site/detail?series_id=$id") } catch(e: Exception) {
+                throw IOException(if(e.message.orEmpty().contains("HTTP 404")) "该季暂未上线，等官方放出后再来" else e.message, e)
+            }
+            val loader=extractRouter(html).getJSONObject("loaderData")
+            val o=loader.optJSONObject("detail_page")?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
+            val raw=o.optJSONArray("vid_list") ?: throw IOException("分集暂不可用")
+            var episodes=(0 until raw.length()).map { raw.getString(it) }
+            // 2026-11-27 起官网匿名页只下发前 3 集（实测 6 部剧全 3/60+）；详情页用官方 detail 接口补全。
+            // 官方接口失败/空响应时保留官网这 3 集，不把整页打成「分集数据异常」。
+            val declared=o.optInt("episode_cnt",o.optJSONObject("series_episode_info")?.optInt("episode_cnt",0) ?: 0)
+            if(withFullEpisodes && declared>episodes.size)
+                fullEpisodes(id)?.takeIf { it.size>episodes.size }?.let { episodes=it }
+            if(episodes.isEmpty() || episodes.any { !it.matches(EPISODE_ID) } || episodes.distinct().size!=episodes.size) throw IOException("分集数据异常")
+            val series=card(o).copy(id=id)
+            val social=social(loader.optJSONObject("detail_page")?.optJSONObject("seriesSocialInfo"))
+            Triple(Detail(series,episodes,social=social),html,o)
         }
-        val loader=extractRouter(html).getJSONObject("loaderData")
-        val o=loader.optJSONObject("detail_page")?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
-        val raw=o.optJSONArray("vid_list") ?: throw IOException("分集暂不可用")
-        var episodes=(0 until raw.length()).map { raw.getString(it) }
-        // 2026-11-27 起官网匿名页只下发前 3 集（实测 6 部剧全 3/60+）；详情页用官方 detail 接口补全。
-        // 官方接口失败/空响应时保留官网这 3 集，不把整页打成「分集数据异常」。
-        val declared=o.optInt("episode_cnt",o.optJSONObject("series_episode_info")?.optInt("episode_cnt",0) ?: 0)
-        if(withFullEpisodes && declared>episodes.size)
-            fullEpisodes(id)?.takeIf { it.size>episodes.size }?.let { episodes=it }
-        if(episodes.isEmpty() || episodes.any { !it.matches(EPISODE_ID) } || episodes.distinct().size!=episodes.size) throw IOException("分集数据异常")
-        val series=card(o).copy(id=id)
-        val social=social(loader.optJSONObject("detail_page")?.optJSONObject("seriesSocialInfo"))
-        return Triple(Detail(series,episodes,social=social),html,o)
+        parsed.getOrNull()?.let { return it }
+        // 官网详情页失效（抓不到 / 验证码中间页 / 结构变化）：卡片元信息 + 官方目录接口分集，
+        // 与上游果映 TV 的 resolveDetail 一致，网页验证码不再阻塞进入详情与播放。
+        val dir=directoryEpisodes(id)
+        val episodes=if(dir.isNotEmpty()) dir else (if(withFullEpisodes) fullEpisodes(id) ?: emptyList() else emptyList())
+        val title=known?.title.orEmpty()
+        if(episodes.isNotEmpty() && title.isNotBlank()) return Triple(Detail(known!!.copy(id=id),episodes),"",JSONObject())
+        val failure=parsed.exceptionOrNull()
+        throw IOException(failure?.message ?: "剧集详情暂不可用", failure)
     }
     /** Feed 起播用的轻量详情：只要剧集列表和社交数，跳过 related/sameName 的补季扫描
      *  （sameName 会并发连发多次网站搜索，feed 滑动换剧完全用不到，白耗 1-2 秒）。 */
@@ -593,20 +641,23 @@ open class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().con
      *  接口补齐全量分集。2026-11-27 起官网匿名页只发前 3 集，feed 里第 3 集就会被当成最后一集，
      *  连播/换集都够不到后面；补全失败时保留官网这 3 集，不影响起播。
      *  预取在后台线程做，10 分钟缓存，同一部剧不会重复打接口。 */
-    open fun detailFeed(id: String): Detail = detailCommon(id, withFullEpisodes = true).first
-    fun detail(id: String): Detail {
-        val (base,html,o)=detailCommon(id,true)
+    open fun detailFeed(id: String): Detail = detailFeed(Series(id, ""))
+    open fun detailFeed(series: Series): Detail = detailCommon(series.id, withFullEpisodes = true, known = series).first
+    fun detail(id: String): Detail = detail(Series(id, ""))
+    fun detail(series: Series): Detail {
+        val (base,html,o)=detailCommon(series.id,true,series)
         // 相关推荐双层：官方 plan/v1（from=select_panel_recommend，show_type=160）为主；
         // 匿名身份常拿不到 160 cell（只回通用 401「更多好剧」），此时回落官网详情页内嵌
         // related_list（本身就是按剧下发的真·相关推荐，匿名最优解）。登录态接入后 160 才稳定出现。
-        val related=runCatching { planRelated(id) }.getOrElse { emptyList() }.ifEmpty { related(html,base.series) }
+        val related=runCatching { planRelated(series.id) }.getOrElse { emptyList() }
+            .ifEmpty { if(html.isNotEmpty()) related(html,base.series) else emptyList() }
         // 系列剧双层（上游 openhongguo Seasons 同链路）：官方 plan feed
         // （from=single_col_same_ip_series，show_type=547，列出全部季含未上线的）为主，
         // 命中即省掉 sameName 的搜索推断风暴（净减请求）；plan 没给 547 行时回落
         // 原有同名推断（网页 related_list 同名兄弟 + collectSeasons 搜索）。
         // album_detail 接口（上游第 2 层）不接：album_id 只在原生详情 API 下发，网页拿不到。
-        val seasons=runCatching { planSeries(id) }.getOrElse { emptyList() }
-            .ifEmpty { sameName(base.series,related) }
+        val seasons=runCatching { planSeries(series.id) }.getOrElse { emptyList() }
+            .ifEmpty { if(html.isNotEmpty()) sameName(base.series,related) else emptyList() }
             .filter { it.id!=base.series.id }
         return base.copy(related=related,sameName=seasons)
     }

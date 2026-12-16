@@ -4,7 +4,9 @@ package com.hongguotv.core
 import org.json.JSONObject
 
 object PlaybackQuality {
-    val options=listOf(480,720,1080)
+    // 2026-12-17（issue #57）：新增 360P 档。实测片源 video_list 含 360p/480p/540p/720p/1080p，
+    // 老电视/盒子硬解 480P 仍卡时可选 360P；默认仍是 1080。
+    val options=listOf(360,480,720,1080)
     fun normalize(value: Int)=value.takeIf { it in options } ?: 1080
     /** bvc2 软解档位（用户 2026-11-21）：比普通硬解多一档 360P；默认 360P 对老电视友好。 */
     val softOptions=listOf(360,480,720,1080)
