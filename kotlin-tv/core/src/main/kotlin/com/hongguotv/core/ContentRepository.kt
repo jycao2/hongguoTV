@@ -604,6 +604,9 @@ open class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().con
      *  2026-12-17 起官网 `/detail` 对 App 返回字节「验证码中间页」，不再含 `_ROUTER_DATA`。 */
     private fun detailCommon(id: String, withFullEpisodes: Boolean = false, known: Series? = null): Triple<Detail, String, JSONObject> {
         require(id.matches(Regex("[0-9]{1,30}")))
+        // 官方目录接口（完整数字分集）优先于官网匿名的前 3 集 vid_list（上游 tsukiyo-zero 同口径），
+        // 避免官网页面恢复后（验证码解除）又退回只剩 3 集。
+        val dir = if (withFullEpisodes) directoryEpisodes(id) else emptyList()
         val parsed=runCatching {
             // 404 大多是「已官宣未上线」的季（官方 plan feed 会列出、但网页详情页还没建），
             // 报成网络错误会误导用户去检查网络（2026-11-22 公路求生榜第四季实测）。
@@ -614,11 +617,12 @@ open class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().con
             val o=loader.optJSONObject("detail_page")?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
             val raw=o.optJSONArray("vid_list") ?: throw IOException("分集暂不可用")
             var episodes=(0 until raw.length()).map { raw.getString(it) }
-            // 2026-11-27 起官网匿名页只下发前 3 集（实测 6 部剧全 3/60+）；详情页用官方 detail 接口补全。
-            // 官方接口失败/空响应时保留官网这 3 集，不把整页打成「分集数据异常」。
-            val declared=o.optInt("episode_cnt",o.optJSONObject("series_episode_info")?.optInt("episode_cnt",0) ?: 0)
-            if(withFullEpisodes && declared>episodes.size)
-                fullEpisodes(id)?.takeIf { it.size>episodes.size }?.let { episodes=it }
+            // 2026-11-27 起官网匿名页只下发前 3 集（实测 6 部剧全 3/60+）。
+            // 分集以官方目录接口为准；目录接口失败时才退回官网 3 集 + video_detail/v1 补全。
+            if(withFullEpisodes) {
+                val full=dir.takeIf { it.size>=episodes.size } ?: fullEpisodes(id)?.takeIf { it.size>episodes.size }
+                if(full!=null) episodes=full
+            }
             if(episodes.isEmpty() || episodes.any { !it.matches(EPISODE_ID) } || episodes.distinct().size!=episodes.size) throw IOException("分集数据异常")
             val series=card(o).copy(id=id)
             val social=social(loader.optJSONObject("detail_page")?.optJSONObject("seriesSocialInfo"))
@@ -627,10 +631,10 @@ open class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().con
         parsed.getOrNull()?.let { return it }
         // 官网详情页失效（抓不到 / 验证码中间页 / 结构变化）：卡片元信息 + 官方目录接口分集，
         // 与上游果映 TV 的 resolveDetail 一致，网页验证码不再阻塞进入详情与播放。
-        val dir=directoryEpisodes(id)
         val episodes=if(dir.isNotEmpty()) dir else (if(withFullEpisodes) fullEpisodes(id) ?: emptyList() else emptyList())
-        val title=known?.title.orEmpty()
-        if(episodes.isNotEmpty() && title.isNotBlank()) return Triple(Detail(known!!.copy(id=id),episodes),"",JSONObject())
+        // 只拿到 id 的调用方（收藏/历史/播放页续播等）没有卡片元信息，也允许回退：
+        // 剧名留空由上层决定展示，剧集列表必须可用，否则无法播放（上游 resolveDetail 同口径）。
+        if(episodes.isNotEmpty()) return Triple(Detail((known ?: Series(id,"")).copy(id=id),episodes),"",JSONObject())
         val failure=parsed.exceptionOrNull()
         throw IOException(failure?.message ?: "剧集详情暂不可用", failure)
     }
