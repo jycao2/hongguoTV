@@ -23,6 +23,12 @@ internal object MobilePlayback {
     /** 门地址与 UA 全部由协议档案驱动（[PlaybackProfiles]），默认值就是内置默认。
      *  站方换 host / 路径 / 版本指纹时，改远端档案即可 —— 这里不写死任何一项。 */
     val HOST: String get() = PlaybackProfiles.gate("model").baseUrl
+    /** 备用/旧签名路径的主机（上游 tsukiyo-zero PlayRetryPlan.hosts）：sinfonlineb 为主，hl / lf 兜底。 */
+    val LEGACY_HOSTS = listOf(
+        "api5-normal-sinfonlineb.fqnovel.com",
+        "api5-normal-hl.fqnovel.com",
+        "api5-normal-lf.fqnovel.com",
+    )
     /** 7.4.5.32 现行 App 协议（上游 0.16.14 实网验收）：默认落在 `reading.snssdk.com`，
      *  端点 `preload/v1`，`dr_scene=preload`、`device_level=2`。 */
     val APP_HOST: String get() = PlaybackProfiles.gate("preload").baseUrl
@@ -87,25 +93,34 @@ internal object MobilePlayback {
         )
     }
 
-    /** 现行 App（7.4.5.32）的精简 query：上游 0.16.14 实网通过的那一套。
-     *  与老 28 项相比去掉了 resolution/dpi/dragon_device_type/pv_player/compliance_status/
-     *  need_personal_recommend/player_so_load/is_android_pad_screen；设备字段仍取注册画像，
-     *  保证 query 与 Medusa 里的设备串是同一条指纹。 */
+    /** 现行 App（7.4.5.32）的公共 query：对齐上游 tsukiyo-zero 的 currentAppQuery。
+     *  设备字段**固定为官方 7.4.5.32 发行指纹**（Redmi 25053RT47C / Android 16 / update_64），
+     *  只把 iid / cdid / device_id 换成注册身份——2026-12-18 对照发现我方此前把注册画像
+     *  （Xiaomi 23127PN0CC / Android 14 / xiaomi 渠道）带进 7.4.5.32 query，与版本指纹不匹配会被拒。 */
     private fun appQuery(identity: PlaybackDeviceSession.Profile): Map<String, String> {
         val v = identity.values
-        fun value(key: String, fallback: String) = v[key]?.takeIf { it.isNotBlank() } ?: fallback
         return linkedMapOf(
             "aid" to "8662", "app_name" to "novelread",
             "version_code" to "74532", "version_name" to "7.4.5.32",
             "update_version_code" to "74532", "manifest_version_code" to "74532",
-            "os" to "android", "ssmix" to "a",
-            "channel" to value("channel", "update_64"),
-            "device_platform" to "android",
-            "device_type" to value("device_type", "25053RT47C"),
-            "device_brand" to value("device_brand", "Redmi"),
-            "os_version" to value("os_version", "16"), "os_api" to value("os_api", "36"),
-            "ac" to "wifi", "language" to "zh",
-            "host_abi" to value("host_abi", "arm64-v8a"),
+            "os" to "android", "ssmix" to "a", "channel" to "update_64",
+            "device_platform" to "android", "device_type" to "25053RT47C",
+            "device_brand" to "Redmi", "os_version" to "16", "os_api" to "36",
+            "ac" to "wifi", "language" to "zh", "host_abi" to "arm64-v8a",
+            "iid" to v.getValue("iid"), "cdid" to v.getValue("cdid"),
+            "device_id" to v.getValue("device_id"),
+        )
+    }
+
+    /** 旧端点 `multi_video_model/player|v1` 的 query（上游 tsukiyo-zero model() 口径）：
+     *  同样固定 7.4.5.32 指纹（vivo 渠道 / PGT-AN10 / Android 12），只有注册身份取自当前会话。 */
+    private fun playerQuery(identity: PlaybackDeviceSession.Profile): Map<String, String> {
+        val v = identity.values
+        return linkedMapOf(
+            "aid" to "8662", "app_name" to "novelread",
+            "version_code" to "74532", "version_name" to "7.4.5.32",
+            "channel" to "vivo_8662_64", "device_platform" to "android",
+            "device_type" to "PGT-AN10", "os_version" to "12", "update_version_code" to "74532",
             "iid" to v.getValue("iid"), "cdid" to v.getValue("cdid"),
             "device_id" to v.getValue("device_id"),
         )
@@ -147,7 +162,7 @@ internal object MobilePlayback {
         val payload = """{"biz_param":{"detail_page_version":0,"device_level":$level,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024$compat},"mixed_video_id_map":{"1004":["$id"]}$scene}"""
         val body = gzip(payload.toByteArray(Charsets.UTF_8))
         val endpoint = if (currentApp) APP_HOST + PRELOAD_PATH else HOST + path
-        val signed = signer.signPlaybackV5(endpoint, if (currentApp) appQuery(identity) else query(identity), body)
+        val signed = signer.signPlaybackV5(endpoint, if (currentApp) appQuery(identity) else playerQuery(identity), body)
         // 2026-11-23 22:10 关键修正：V5 播放就是「Medusa v5 那一代」，头集合是三/四头
         //   x-ss-stub + x-khronos + x-helios + x-medusa（GET video_tab 时无 stub）。
         // 此前这里调 realSignedHeaders 把它们全当「占位头」过滤掉，换成了上一代 551 的
@@ -155,10 +170,7 @@ internal object MobilePlayback {
         // 这是 200+0 的直接原因（PhoenixReadApi 2026-11-23 9ba235c 实测口径）。
         val request = Request.Builder().url(signed.url)
             .header("User-Agent", if (currentApp) System.getProperty("http.agent", "okhttp/4.12.0") else UA)
-            .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
-            .apply { if (!currentApp) header("X-XS-From-Web", "0") }
-            .apply { if (!currentApp) header("x-ss-dp", "8662") }
-            .apply { if (!currentApp) header("lc", "101") }
+            .header("Accept", "application/json")
             .header("Content-Encoding", "gzip")
             .apply { if (cookie.isNotBlank()) header("Cookie", cookie) }
             .apply { if (token.isNotBlank()) header("X-Tt-Token", token) }
@@ -213,7 +225,7 @@ internal object MobilePlayback {
         val signed = signer.signPlaybackV5(APP_HOST + CURRENT_MODEL_PATH, appQuery(identity), body)
         val request = Request.Builder().url(signed.url)
             .header("User-Agent", System.getProperty("http.agent", "okhttp/4.12.0"))
-            .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
+            .header("Accept", "application/json")
             .header("Content-Encoding", "gzip")
             .apply { signed.headers.forEach { (key, value) -> header(key, value) } }
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -328,7 +340,7 @@ internal object MobilePlayback {
         val signed = signer.signPlaybackV5(APP_HOST + PRELOAD_PATH, appQuery(identity), body)
         val request = Request.Builder().url(signed.url)
             .header("User-Agent", System.getProperty("http.agent", "okhttp/4.12.0"))
-            .header("Accept", "application/json; charset=utf-8,application/x-protobuf")
+            .header("Accept", "application/json")
             .header("Content-Encoding", "gzip")
             .apply { signed.headers.forEach { (key, value) -> header(key, value) } }
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -403,7 +415,7 @@ internal object MobilePlayback {
         http: OkHttpClient,
         signer: Signer,
         now: Long,
-        host: String = HOST,
+        host: String = LEGACY_HOSTS.first(),
         /** true = 兼容模型重取（2026-11-24）：query 附加 `codec_type=0 + force_codec=h264`。
          *  preload 通道对全 bvc2 剧的兼容重取可能整请求被空响应掉，而 video_tab 是空响应环境下
          *  唯一确认活着的通道——兼容重取失败后自动落到这里再试一次。 */
@@ -411,22 +423,15 @@ internal object MobilePlayback {
     ): JSONObject? {
         if (!id.matches(Regex("[0-9]{1,30}"))) return null
         val v = identity.values
-        fun value(key: String, fallback: String) = v[key]?.takeIf { it.isNotBlank() } ?: fallback
-        // 设备字段取注册画像（同一台设备不能出现两套指纹），其余对齐官方 GetVideoModelRequest。
-        // 2026-11-25 版本固定 74532（上游 0.1.37 ff4d1d2 实测）：74332/7.3.9.32 一族会被静默丢弃。
-        val version = "74532"
+        // 对齐上游 tsukiyo-zero getVideoTab：版本与机型固定 7.4.5.32 / PGT-AN10 / Android 12 /
+        // vivo 渠道，只有 iid/cdid/device_id 用注册身份（不能带注册画像里的 Xiaomi 字段）。
         val values = linkedMapOf(
-            "aid" to value("aid", "8662"),
-            "app_name" to value("app_name", "novelread"),
-            "version_code" to version,
-            "version_name" to "7.4.5.32",
-            "channel" to value("channel", "vivo_8662_64"),
-            "device_platform" to "android",
-            "device_type" to value("device_type", "PGT-AN10"),
-            "os_version" to value("os_version", "12"),
+            "aid" to "8662", "app_name" to "novelread",
+            "version_code" to "74532", "version_name" to "7.4.5.32",
+            "channel" to "vivo_8662_64", "device_platform" to "android",
+            "device_type" to "PGT-AN10", "os_version" to "12",
             "update_version_code" to "74532",
-            "iid" to v.getValue("iid"),
-            "cdid" to v.getValue("cdid"),
+            "iid" to v.getValue("iid"), "cdid" to v.getValue("cdid"),
             "device_id" to v.getValue("device_id"),
             "video_id" to id, "video_id_type" to "0", "device_level" to "1",
             "need_all_video_definition" to "1", "need_mp4_align" to "0",
@@ -434,10 +439,11 @@ internal object MobilePlayback {
             "from_video_id" to "",
         )
         if (compatCodec) { values["codec_type"] = "0"; values["force_codec"] = "h264" }
-        val signed = signer.signPlaybackV5("$host$TAB_PATH", values, ByteArray(0))
+        val base = if (host.startsWith("http")) host else "https://$host"
+        val signed = signer.signPlaybackV5("$base${TAB_PATH.trimEnd('/')}", values, ByteArray(0))
         val request = Request.Builder().url(signed.url).get()
             .header("User-Agent", TAB_UA)
-            .header("Accept", "application/json; charset=utf-8")
+            .header("Accept", "application/json")
             .header("Accept-Language", "zh-CN,zh;q=0.9")
             .apply {
                 signed.headers.forEach { (key, value) -> header(key, value) }

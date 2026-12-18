@@ -1229,10 +1229,10 @@ open class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().con
      *  所以它一直返回空正文——这才是「tab 兜底从来没成功过」的真正原因。
      *  每台身份只打一台主机（2026-11-23 请求预算），签名与解析都在 [MobilePlayback.videoTab]。 */
     internal fun tabVideoModel(id: String, identity: PlaybackDeviceSession.Profile, level: Int = 1, preferAlt: Boolean = false): JSONObject? {
-        // preferAlt：重试诊断用，优先探测备用主机（两个主机可能落在不同后端集群）。
-        val host = if (preferAlt) PassportClient.CONTENT_HOST else MobilePlayback.HOST
+        // preferAlt：重试诊断用，优先探测备用主机（上游 PlayRetryPlan.hosts：b 为主，hl 兜底）。
+        val host = if (preferAlt) MobilePlayback.LEGACY_HOSTS[1] else MobilePlayback.LEGACY_HOSTS.first()
         val model = MobilePlayback.videoTab(id, identity, http, signer, clock(), host) ?: return null
-        return model.put(ROUTE_KEY, "video_tab|" + host.removePrefix("https://").substringBefore('/'))
+        return model.put(ROUTE_KEY, "video_tab|" + host)
     }
     /** 播放模型：官方现用 `/novel/player/video_model/v1/`（旧参数格式）。
      *  2026-11-20 下午 `multi_video_model/player/v1` 对所有身份/版本/参数组合一律返 200+0，
@@ -1249,6 +1249,8 @@ open class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().con
      *  主路空响应会触发全局冷却，所以一旦靠 video_tab 兜底救回来，下一次优先走它，省掉一轮必然空响应的请求；
      *  但记忆有 [GOOD_ROUTE_TTL_MS] 的有效期，到期重新从主路开始，主路恢复后自动切回。 */
     @Volatile private var goodRoute: Pair<String,Long>?=null
+    /** 上次换匿名身份的时刻：30 秒内不重复注册（对齐上游 emptyPlaybackRotated 的 30s 冷却）。 */
+    @Volatile private var lastIdentityRotateAt=0L
     private fun preferredRouteIsTab(): Boolean {
         val memory=goodRoute ?: return false
         if(clock()-memory.second>GOOD_ROUTE_TTL_MS) { goodRoute=null; return false }
@@ -1258,96 +1260,153 @@ open class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().con
         val route=model.optString(ROUTE_KEY)
         if(route.isNotEmpty()) goodRoute=route to clock()
     }
+    /** 按形态矩阵取址（对齐上游 tsukiyo-zero 0.1.44）：
+     *  - 优先尝试上次成功的形态（[PlaybackShapeMemory]），其余按完整候选矩阵依次兜底；
+     *  - 每台身份每条形态各 1 发，全部失败才换一台匿名设备重试一次（30 秒内不重复注册）；
+     *  - 只有全部空响应才进入「限流」冷却（交给播放页倒计时恢复）；非空失败直接抛最后一条错误，
+     *    不再把错误码/格式异常误报成「官方接口限流中」。 */
     private fun fetchVideoModel(id: String, level: Int = 1, preferAlt: Boolean = false, quiet: Boolean = false): JSONObject {
-        // 2026-11-23 全网复核（openhongguo README 与真果鉴TV 0.8.27 一致口径）：
-        // 「一台匿名设备基本只给一次播放模型」，之后同设备只会拿到 200+0。
-        // 因此空响应的正确处置是「换一台匿名设备重试」，而不是在同一身份上等——
-        // 旧实现每次都抬全局冷却（20/60/120/300s），用户看片中途被锁全是自己造成的。
-        // 只有真正的 HTTP 429 才需要冷却，且按 Retry-After。
-        //
-        // —— 请求预算（2026-11-23 22:00 压缩，原 4 发 × 3 台身份 = 12 发）——
-        //  主 POST 空响应 = 这一代端点的固定形态（上游 0.16.12 也仍为空），
-        //    此时 **不再扫 dl=5 / 平铺**（换端点照样空），直接打 video_tab 备用通道——
-        //    它是主接口空响应下唯一确认可用的路径（v5 签名后实网 4 集验证）。
-        //  非空失败（回了错误码/解析不到模型）= 服务端在正常处理请求，才值得扫路径：
-        //    dl=5 → 平铺 /v1，且只在首台身份上做。video_tab 仍然每台都给 1 发。
-        //  身份上限 2 台（[MAX_IDENTITY_RESETS] = 1 次换设备）。
-        //  最坏：空响应 2+2 = 4 发；错误码 4+2 = 6 发。仍远低于旧的 12 发。
         var resets = 0
         while (true) {
             val identity = playbackSession.profile(http)
-            // 只有首台身份允许在非空失败后继续扫路径，避免第二台再复制一轮 4 发。
-            val routeBudget = resets == 0
-            try {
-                var blank = false
-                // 2026-11-25 对齐上游 tsukiyo-zero/hongguoTV 0.1.40：单集 video_model/v1 是官方
-                // 7.4.5.32 客户端现行取址端点（11-24 起重新放行，实测 1080P），放最前。
-                var model: JSONObject? = try {
-                    MobilePlayback.videoModelCurrent(id, identity, http, signer, clock())
-                } catch (blanked: EmptyPlaybackResponseException) {
-                    blank = true
-                    probeLog?.invoke("video_model/v1 空响应")
-                    null
-                }
-                if (model != null) model = model.put(ROUTE_KEY, "v5|video_model")
-                // 2026-11-23 22:45 起的现行 App 批量协议（preload/v1 + F21=312）退居第二形态；
-                // 两个现行形态全空时，video_tab 是确认可用的备用通道（不扫其它旧端点）。
-                if (model == null) {
-                    model = try {
-                        MobilePlayback.model(id, identity, http, signer, clock(), 4, MobilePlayback.PATH,
-                            currentApp = true)
-                    } catch (blanked: EmptyPlaybackResponseException) {
-                        blank = true
-                        probeLog?.invoke("preload/v1 空响应")
-                        null
-                    }
-                    if (model != null) model = model.put(ROUTE_KEY, "v5|preload")
-                }
-                if (blank) {
-                    probeLog?.invoke("单集/批量主形态空响应 → 转 video_tab 备用通道（不扫其它端点）")
-                }
-                // 现行协议给了非空失败（错误码/解析不到模型）才值得回退老 7.4.3.32 形态一发。
-                if (!blank && model == null && routeBudget) {
-                    model = try {
-                        MobilePlayback.model(id, identity, http, signer, clock(), 4, MobilePlayback.PATH)
-                    } catch (blanked: EmptyPlaybackResponseException) {
-                        blank = true
-                        probeLog?.invoke("player/v1 空响应")
-                        null
-                    }
-                    if (model != null) model = model.put(ROUTE_KEY, "v5|player")
-                }
-                // video_tab 是主接口空响应下唯一确认可用的通道，每台身份都给它 1 发——
-                // 命中就不必再换一台设备（换设备还得再打 2 发）。
-                if (model == null) {
-                    model = try {
-                        tabVideoModel(id, identity, level, preferAlt)
-                    } catch (blanked: EmptyPlaybackResponseException) {
-                        blank = true
-                        probeLog?.invoke("video_tab 兜底空响应")
-                        null
-                    }
-                }
-                if (model != null) {
+            val shapes = if (quiet) PlaybackShapeMemory.order().take(2) else PlaybackShapeMemory.order()
+            var lastError: IOException? = null
+            var allEmpty = true
+            for (shape in shapes) {
+                if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("播放请求已取消")
+                try {
+                    val model = requestShape(shape, id, identity, preferAlt)
+                    PlaybackShapeMemory.success(shape)
                     clearPlaybackCooldown()
-                    // tab 路由自带 `video_tab|host` 标记，别覆盖成 v5。
-                    val routed = if(model.has(ROUTE_KEY)) model else model.put(ROUTE_KEY, "v5|player")
-                    rememberRoute(routed)
-                    probeLog?.invoke("取址命中 id=$id route=${routed.optString(ROUTE_KEY)}")
-                    return routed
+                    rememberRoute(model)
+                    probeLog?.invoke("取址命中 id=$id route=${shape.label}")
+                    return model
+                } catch (limited: PlaybackRateLimitedException) {
+                    if (quiet) throw IOException("限流（预取静默跳过）")
+                    limitPlaybackCooldown(limited.retryAfterMs)
+                    throw tripPlaybackCooldown()
+                } catch (blanked: EmptyPlaybackResponseException) {
+                    PlaybackShapeMemory.failure(shape)
+                    lastError = blanked
+                    probeLog?.invoke("${shape.label} 空响应")
+                } catch (problem: IOException) {
+                    if (problem is java.io.InterruptedIOException) throw problem
+                    allEmpty = false
+                    PlaybackShapeMemory.failure(shape)
+                    lastError = problem
+                    probeLog?.invoke("${shape.label} 失败 ${problem.message}")
                 }
-                // 预取只是优化，不能替用户消耗身份额度，也不能因此锁死正片。
-                if (quiet) throw IOException("取址未命中（预取静默跳过）")
-                if (resets >= MAX_IDENTITY_RESETS) throw tripPlaybackCooldown()
-                resets++
-                probeLog?.invoke((if (blank) "空响应" else "接口未下发模型") + " → 换匿名身份重试（第 $resets 次）")
-                playbackSession.renew(http)
-            } catch (limited: PlaybackRateLimitedException) {
-                if (quiet) throw IOException("限流（预取静默跳过）")
-                limitPlaybackCooldown(limited.retryAfterMs)
-                throw tripPlaybackCooldown()
             }
+            // 预取只是优化，不能替用户消耗身份额度，也不能因此锁死正片。
+            if (quiet) throw IOException("取址未命中（预取静默跳过）")
+            val now = clock()
+            if (resets < MAX_IDENTITY_RESETS && now - lastIdentityRotateAt >= IDENTITY_ROTATE_GUARD_MS) {
+                resets++
+                lastIdentityRotateAt = now
+                probeLog?.invoke((if (allEmpty) "空响应" else "接口未下发模型") + " → 换匿名身份重试（第 $resets 次）")
+                playbackSession.renew(http)
+                continue
+            }
+            if (allEmpty) throw tripPlaybackCooldown()
+            throw lastError ?: IOException("播放接口暂不可用")
         }
+    }
+
+    /** 按形态分发到对应的请求实现，返回可播模型（缺 video_list 且无 fallback_api 视为失败）。 */
+    private fun requestShape(shape: PlaybackShape, id: String, identity: PlaybackDeviceSession.Profile, preferAlt: Boolean): JSONObject {
+        val model = when (shape.signer) {
+            PlaybackSignerKind.V5 -> when (shape.path) {
+                PlaybackPath.POST_VIDEO_MODEL -> MobilePlayback.videoModelCurrent(id, identity, http, signer, clock())
+                PlaybackPath.POST_PRELOAD -> MobilePlayback.model(id, identity, http, signer, clock(), deviceLevel = 2, currentApp = true)
+                PlaybackPath.GET_VIDEO_TAB -> tabVideoModel(id, identity, 1, preferAlt)
+                PlaybackPath.POST_PLAYER, PlaybackPath.POST_V1 ->
+                    MobilePlayback.model(id, identity, http, signer, clock(), deviceLevel = 1, path = "/" + shape.path.segment)
+            }
+            PlaybackSignerKind.ARGUS -> when (shape.path) {
+                PlaybackPath.GET_VIDEO_TAB -> legacyTabVideoModel(id, identity)
+                else -> legacyPostModel(id, identity, "/" + shape.path.segment)
+            }
+        } ?: throw IOException("播放信息格式异常")
+        if ((model.optJSONArray("video_list")?.length() ?: 0) == 0 && !model.has("fallback_api"))
+            throw IOException("播放信息没有可用资源")
+        // GET video_tab 自带 `video_tab|主机` 标记（诊断用），别覆盖成纯形态名。
+        if (shape.signer == PlaybackSignerKind.V5 && shape.path == PlaybackPath.GET_VIDEO_TAB && model.has(ROUTE_KEY))
+            return model
+        return model.put(ROUTE_KEY, shape.label)
+    }
+
+    /** 旧签名形态（播放器真四头，非 V5）：`POST <host>/<segment>`，body 用 1004 分组地图。 */
+    private fun legacyPostModel(id: String, identity: PlaybackDeviceSession.Profile, segment: String): JSONObject? {
+        val payload = """{"biz_param":{"detail_page_version":0,"device_level":1,"disable_digg_stat":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024},"mixed_video_id_map":{"1004":["$id"]}}""".toByteArray(Charsets.UTF_8)
+        val host = MobilePlayback.LEGACY_HOSTS.first()
+        val request = legacyPlaybackRequest("https://$host$segment", identity, emptyMap(), payload)
+        val text = executeLegacy(request)
+        if (text.isBlank()) throw EmptyPlaybackResponseException()
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("播放信息格式异常")
+        val code = root.optInt("Code", root.optInt("code", 0))
+        if (code != 0) throw IOException("播放接口暂不可用（错误码 $code）")
+        val map = root.optJSONObject("data") ?: throw IOException("播放信息为空")
+        val row = map.optJSONObject(id) ?: throw IOException("播放信息未包含指定剧集")
+        val raw = row.opt("video_model") ?: row
+        return when (raw) {
+            is JSONObject -> raw
+            is String -> runCatching { JSONObject(raw) }.getOrNull()
+            else -> null
+        }
+    }
+
+    /** 旧签名 GET video_tab（上游 tabVideoModel 的 ARGUS 形态）。 */
+    private fun legacyTabVideoModel(id: String, identity: PlaybackDeviceSession.Profile): JSONObject? {
+        val extra = mapOf(
+            "video_id" to id, "video_id_type" to "0", "device_level" to "1",
+            "need_all_video_definition" to "1", "need_mp4_align" to "0",
+            "use_os_player" to "0", "video_platform" to "1024", "source" to "0",
+            "from_video_id" to "",
+        )
+        val host = MobilePlayback.LEGACY_HOSTS.first()
+        val request = legacyPlaybackRequest("https://$host/reading/bookapi/video_tab/multi_video_model/v1", identity, extra, null)
+        val text = executeLegacy(request)
+        if (text.isBlank()) throw EmptyPlaybackResponseException()
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("播放信息格式异常")
+        val code = root.optInt("code", root.optInt("Code", -1))
+        if (code != 0) throw IOException("播放接口暂不可用（错误码 $code）")
+        val data = root.optJSONObject("data") ?: throw IOException("播放信息为空")
+        val rows = data.optJSONObject("video_model_data") ?: data
+        val raw = rows.optJSONObject(id)?.opt("video_model") ?: return null
+        return when (raw) {
+            is JSONObject -> raw
+            is String -> runCatching { JSONObject(raw) }.getOrNull()
+            else -> null
+        }
+    }
+
+    private fun executeLegacy(request: Request.Builder): String = RequestScope.execute(http.newCall(request.build())) { response ->
+        if (response.code == 429) throw PlaybackRateLimitedException(retryAfterMs(response))
+        if (!response.isSuccessful) throw IOException("播放接口请求失败（HTTP ${response.code}）")
+        response.body?.string().orEmpty()
+    }
+
+    /** 旧签名形态请求：注册画像 + 7.3.9.32 指纹走旧 Signer，再用 PlayerSigner 生成真四头
+     *  （占位签名头一律剔除，见上游 playbackRequest 2026-11-24 口径）。 */
+    private fun legacyPlaybackRequest(base: String, identity: PlaybackDeviceSession.Profile, extra: Map<String, String>, body: ByteArray?): Request.Builder {
+        val profile = identity.values + mapOf(
+            "version_code" to "73932", "manifest_version_code" to "73932",
+            "update_version_code" to "73932", "pv_player" to "73932",
+            "version_name" to "7.3.9.32",
+        )
+        val signed = signer.signPlayback(base, profile + extra, body, LEGACY_PLAYER_UA)
+        val query = signed.url.substringAfter('?', "")
+        val ticket = query.split('&').firstOrNull { it.startsWith("_rticket=") }?.substringAfter('=')?.toLongOrNull()
+        val real = if (ticket != null) PlayerSigner.headers(query, body, ts = ticket / 1000, ticket = ticket) else PlayerSigner.headers(query, body)
+        val placeholder = setOf("x-gorgon","x-helios","x-medusa","x-argus","x-ladon","x-khronos","x-ss-stub","x-ss-req-ticket","x-medias","x-tt-dt")
+        val kept = signed.headers.filterKeys { it.lowercase() !in placeholder }
+        val builder = Request.Builder().url(signed.url)
+            .header("User-Agent", VendorConstants.VIDEO_UA)
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
+        (kept + real).forEach { (key, value) -> builder.header(key, value) }
+        if (identity.cookie.isNotBlank()) builder.header("Cookie", identity.cookie)
+        if (body != null) builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        return builder
     }
     /** 新路由的播放模型在 `data.video_model`，旧路由在 `data[<vid>].video_model`；两种都可能被序列化成字符串。 */
     private fun modelOf(value: Any?): JSONObject? = when(value) {
@@ -1385,6 +1444,10 @@ open class ContentRepository(val http: OkHttpClient = OkHttpClient.Builder().con
         /** 空响应换身份的次数上限：1 次 = 最多 2 台匿名设备。
          *  2026-11-23 压缩请求时从 2 降到 1：一台设备只给一次模型，第三台的成功率远抵不上多出的 4 发请求。 */
         private const val MAX_IDENTITY_RESETS=1
+        /** 同一台设备失败后 30 秒内不再注册新身份（上游 emptyPlaybackRotated 冷却口径）。 */
+        private const val IDENTITY_ROTATE_GUARD_MS=30_000L
+        /** 旧签名形态（ARGUS）的播放器 UA，与上游 tsukiyo-zero VendorConstants.PLAYER_UA 逐字一致。 */
+        private const val LEGACY_PLAYER_UA="com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)"
         /** 非空失败时的换路径阶梯（每台身份最多各 1 发，仅在首台身份上执行）。
          *  顺序对齐上游 PhoenixReadPlaybackTransport：升 device_level → 平铺路径 → video_tab（由调用方接着打）。 */
         private val ESCALATION_ROUTES=listOf(

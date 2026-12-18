@@ -937,6 +937,10 @@ class MainActivity: Activity() {
         }
         // 取址协议档案：先把上次缓存的换上（几毫秒），再按 6 小时节流后台拉一次
         profileUpdater=PlaybackProfileUpdater(this).apply { loadCached(); refreshIfDue() }
+        // 取址形态记忆：记住上次成功的请求形态并跨重启保留，站方切换放行组合时不必每次从头试
+        val shapePrefs=getSharedPreferences("playback-shape-v1", MODE_PRIVATE)
+        PlaybackShapeMemory.restore(PlaybackShape.parse(shapePrefs.getString("shape", null)))
+        PlaybackShapeMemory.onChange={ shape -> shapePrefs.edit().apply { if(shape==null) remove("shape") else putString("shape",shape.label) }.apply() }
         connectivity=getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         // registerDefaultNetworkCallback 要 API 24，低版本退回全量回调
         runCatching {
