@@ -845,6 +845,11 @@ class MainActivity: Activity() {
         val view=button(label,selected,onClick); parent.addView(view,lp().apply { width=LinearLayout.LayoutParams.WRAP_CONTENT; rightMargin=dp(8) }); return view
     }
     override fun onCreate(state: Bundle?) {
+        // 崩溃日志处理器必须在任何页面构建前装上：模块 2026-11-21 引入时漏了接入，
+        // 导致开了「崩溃日志记录」也永远没有文件（issue #59）。
+        // 同时检查上次是否在进入某个页面途中异常终止（native 崩 / 被杀 / OOM，标准 handler 来不及写）。
+        CrashLogger.install(applicationContext)
+        CrashLogger.checkStaleStage(applicationContext)
         val bootPrefs=getSharedPreferences("native-library-v1", Context.MODE_PRIVATE)
         TvStyle.apply(bootPrefs.getString("theme", null))
         // 多语言：手动选择优先，未选（空串）跟随系统 Locale。core 不依赖 Android，
@@ -1322,7 +1327,16 @@ class MainActivity: Activity() {
         // 续页游标与分类条件跟着页签一起存：上新/高级筛选的 session 不能跨页签复用，否则续页拉到的是别的条件
         discoveryCursor=saved?.cursor; discoverySelection=saved?.discovery ?: discoverySelection
         // 我的模块：焦点先落当前页对应的分段按钮（最近观看/收藏），上下键直接切区，不必先进卡片
-        showCatalog(load=(next<=2 && catalog.isEmpty() && (next!=1 || query.isNotBlank())),focusSegment=(next==3||next==4))
+        // issue #59 排查：进入「我的」前后埋阶段标记，页面构建抛异常时主动落盘（被 catch 也要有记录）
+        val enteringMine=next==3 || next==4
+        if(enteringMine) CrashLogger.enterStage(this,"进入我的页(tab=$next)")
+        try {
+            showCatalog(load=(next<=2 && catalog.isEmpty() && (next!=1 || query.isNotBlank())),focusSegment=(next==3||next==4))
+        } catch(t: Throwable) {
+            if(enteringMine) CrashLogger.recordUnexpected(this,"进入我的页(tab=$next)",t)
+            throw t
+        }
+        if(enteringMine) CrashLogger.leaveStage(this)
         // 切回搜索页时焦点落输入框，避免页面重建后焦点丢失
         if(next==1) searchInput?.requestFocus()
     }
