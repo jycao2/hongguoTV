@@ -11,6 +11,12 @@
 - 手机遥控端：[hongguoTV-remote](https://github.com/jycao2/hongguoTV-remote)（扫码录入并管理电视入口；遥控页面与按键逻辑内置在本 APK）
 - 问题反馈与功能建议：请到 [hongguoTV-updates issues](https://github.com/jycao2/hongguoTV-updates/issues) 提交（该仓库同时承载版本更新与下载）
 
+## 0.37.7 新增与修复
+
+- **修复部分剧集详情只显示前 3 集、无法选集播放**：官网匿名详情页只下发前 3 集预览 ID（如 96 集的剧只给 3 集），而补全用的 `video_detail/v1` 返回空响应。现在分集改为**优先读取官方目录接口** `reading/bookapi/directory/all_items/v/`（实测可返回完整 96 集），目录不可用时才退回官网分集 + 补全接口，官网页面恢复后也不会再退回 3 集（与上游 tsukiyo-zero 的 `resolveDetail` 同口径）。
+- **修复收藏 / 历史 / 续播等只带剧集 ID 的入口偶发拿不到分集**：官网详情页不可用时，这类入口没有卡片元信息，此前会被判为失败；现在同样回退到官方目录分集，剧名留空由上层展示，不影响进入详情与播放。
+- **「我的」页闪退自动留日志**（issue #59）：接上全局未捕获异常处理器（开启「崩溃日志记录」后真正落盘），并在进入「我的」前打阶段标记——异常终止（native 崩 / 被杀）会在下次启动补写日志，便于定位 TCL 等机型点「我的」闪退的问题。
+
 ## 0.37.6 新增与修复
 
 - **修复官网详情页加验证码后所有剧集点不进、无法播放**：官网 `/detail` 对 App 返回字节「验证码中间页」（不含 `_ROUTER_DATA`），进入详情即报「页面没有内容数据」。现在官网详情页不可用时改用「入口卡片已有的剧集信息 + 官方目录接口 `reading/bookapi/directory/all_items/v/` 的全量分集」拼出详情（与上游果映 TV 的 `resolveDetail` 同做法），相关推荐 / 同名季仍走官方 `plan` 接口；官网页面恢复后自动回到原路径。
@@ -538,7 +544,7 @@ keyPassword=your-password
 
 ```sh
 ./scripts/build-kotlin.sh
-# 输出：outputs/hongguotv-kotlin-0.37.6-android8.apk（单包，minSdk 21，Android 5.0+ 通用；文件名不带 +构建号）
+# 输出：outputs/hongguotv-kotlin-0.37.7-android8.apk（单包，minSdk 21，Android 5.0+ 通用；文件名不带 +构建号）
 # 文件名沿用 -android8.apk 只为兼容既有下载链接与客户端解析，它同时支持 Android 5-7。
 ```
 
