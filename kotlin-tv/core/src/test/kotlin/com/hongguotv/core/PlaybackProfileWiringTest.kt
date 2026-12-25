@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.core
 
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -130,6 +136,46 @@ class PlaybackProfileWiringTest {
         assertEquals("99999MODEL", table.getValue("device_type"))
         assertEquals("35", table.getValue("os_api"))
         assertEquals("wifi", table.getValue("ac"))
+    }
+
+    @Test
+    fun `内置默认与单集请求对齐 7_4_7_32 形态`() {
+        val builtin = PlaybackProfile.builtin()
+        assertEquals(3, builtin.revision)
+        assertEquals(369, builtin.v5.field21)
+
+        var captured: okhttp3.Request? = null
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            captured = chain.request()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK")
+                .body("""{"code":0,"data":{"123":{"video_model":{"video_list":[{"main_url":"https://example.test/a.mp4"}]}}}}""".toResponseBody())
+                .build()
+        }.build()
+        val identity = PlaybackDeviceSession.Profile(
+            mapOf(
+                "iid" to "1111111111111111111",
+                "cdid" to "22222222-2222-2222-2222-222222222222",
+                "device_id" to "1234567890",
+            ),
+            "",
+        )
+        assertNotNull(MobilePlayback.videoModelCurrent("123", identity, transport, signer(), 1_764_000_000_000L))
+        val request = captured!!
+        assertEquals("reading.snssdk.com", request.url.host)
+        assertEquals("/novel/player/video_model/v1/", request.url.encodedPath)
+        assertEquals("74732", request.url.queryParameter("version_code"))
+        assertEquals("7.4.7.32", request.url.queryParameter("version_name"))
+        val bytes = okio.Buffer().apply { request.body!!.writeTo(this) }.readByteArray()
+        val payload = JSONObject(java.util.zip.GZIPInputStream(bytes.inputStream()).bufferedReader().readText())
+        assertEquals("123", payload.getString("video_id"))
+        assertEquals(0, payload.getInt("video_id_type"))
+        assertEquals(4, payload.getInt("device_level"))
+        assertEquals(4, payload.getInt("source"))
+        assertEquals(1024, payload.getInt("video_platform"))
+        assertTrue(payload.getBoolean("need_all_video_definition"))
+        assertFalse(payload.has("biz_param"))
+        assertFalse(payload.has("mixed_video_id_map"))
     }
 
     @Test

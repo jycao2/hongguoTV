@@ -93,16 +93,16 @@ internal object MobilePlayback {
         )
     }
 
-    /** 现行 App（7.4.5.32）的公共 query：对齐上游 tsukiyo-zero 的 currentAppQuery。
-     *  设备字段**固定为官方 7.4.5.32 发行指纹**（Redmi 25053RT47C / Android 16 / update_64），
-     *  只把 iid / cdid / device_id 换成注册身份——2026-12-18 对照发现我方此前把注册画像
-     *  （Xiaomi 23127PN0CC / Android 14 / xiaomi 渠道）带进 7.4.5.32 query，与版本指纹不匹配会被拒。 */
+    /** 现行 App（7.4.7.32）的公共 query：
+     *  设备字段**固定为官方 7.4.7.32 发行指纹**（Redmi 25053RT47C / Android 16 / update_64），
+     *  只把 iid / cdid / device_id 换成注册身份——2026-12-25 对照发现服务端只放行当前版本画像，
+     *  旧 74532 指纹会被静默回 200/0B。 */
     private fun appQuery(identity: PlaybackDeviceSession.Profile): Map<String, String> {
         val v = identity.values
         return linkedMapOf(
             "aid" to "8662", "app_name" to "novelread",
-            "version_code" to "74532", "version_name" to "7.4.5.32",
-            "update_version_code" to "74532", "manifest_version_code" to "74532",
+            "version_code" to "74732", "version_name" to "7.4.7.32",
+            "update_version_code" to "74732", "manifest_version_code" to "74732",
             "os" to "android", "ssmix" to "a", "channel" to "update_64",
             "device_platform" to "android", "device_type" to "25053RT47C",
             "device_brand" to "Redmi", "os_version" to "16", "os_api" to "36",
@@ -205,11 +205,10 @@ internal object MobilePlayback {
         return parse(text, id)
     }
 
-    /** 单集现行模型接口（上游 tsukiyo-zero/hongguoTV 0.1.40 d859244 移植，2026-11-25）：
-     *  `POST /novel/player/video_model/v1/` 是官方 7.4.5.32 客户端真实调用的取址端点，11-24 起重新放行
-     * （上游线上复测取到 1080P/720P）。与批量 preload 的差异：请求体是**单集 `video_id` + biz_param**，
-     *  不带 mixed_video_id_map 也不带 dr_scene；query 与 preload 共用同一套 74532 公共参数；
-     *  v5 签名（x-ss-stub 取 gzip body 的 MD5，由签名器内部处理）。
+    /** 单集现行模型接口（2026-12-25，7.4.7.32 客户端画像）：
+     *  `POST /novel/player/video_model/v1/` 是官方客户端真实调用的取址端点；请求体是**单集扁平对象**
+     * （`device_level=4`、`source=4`），不带 biz_param / mixed_video_id_map / dr_scene；
+     *  query 与 preload 共用同一套 74732 公共参数；v5 签名（x-ss-stub 取 gzip body 的 MD5）。
      *  响应为 `data.video_model`（单集直挂，可能序列化成字符串），由 [parse] 的 directModel 兼容。
      *  空响应照旧抛 [EmptyPlaybackResponseException]，其余失败返回 null。 */
     fun videoModelCurrent(
@@ -220,7 +219,9 @@ internal object MobilePlayback {
         now: Long,
     ): JSONObject? {
         if (!id.matches(Regex("[0-9]{1,30}"))) return null
-        val payload = """{"video_id":"$id","biz_param":{"detail_page_version":0,"device_level":2,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024}}"""
+        // 7.4.7.32 单集扁平对象：
+        // device_level=4、source=4 是现行客户端指纹，旧 biz_param 形态会被静默回 200/0B。
+        val payload = """{"video_id":"$id","video_id_type":0,"device_level":4,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"video_platform":1024,"source":4,"from_video_id":""}"""
         val body = gzip(payload.toByteArray(Charsets.UTF_8))
         val signed = signer.signPlaybackV5(APP_HOST + CURRENT_MODEL_PATH, appQuery(identity), body)
         val request = Request.Builder().url(signed.url)

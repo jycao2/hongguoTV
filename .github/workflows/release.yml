@@ -32,14 +32,12 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
           echo "HONGGUOTV_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           echo "HONGGUOTV_VERSION_CODE=$((10600 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
-          echo "HONGGUOTV_VERSION_NAME=0.37.7+$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
-          echo "UPDATE_TAG=kotlin-v0.37.7-build.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "HONGGUOTV_VERSION_NAME=0.37.8+$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "UPDATE_TAG=kotlin-v0.37.8-build.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
           {
             echo "RELEASE_NOTES<<RELEASE_NOTES_END"
-            echo "**修复部分剧集详情只显示前 3 集、无法选集播放的问题**（分集改为优先读取官方目录接口）"
-            echo "**修复从收藏、历史、续播等入口进入详情时偶发拿不到分集的问题**"
-            echo "**修复播放时提示「官方接口限流」无法播放的问题**（取址对齐上游形态矩阵与官方指纹，自动记住可用线路）"
-            echo "**「我的」页发生闪退时会自动记录崩溃日志，便于排查定位（issue #59）**"
+            echo "**修复播放时提示「官方接口限流」无法播放的问题**（对齐 7.4.7.32 播放请求画像与签名信封）"
+            echo "**电视端继续提供 360P 清晰度**，老电视与机顶盒可按需选用"
             echo "RELEASE_NOTES_END"
           } >> "$GITHUB_ENV"
       - name: Tests, release lint, and signed APK

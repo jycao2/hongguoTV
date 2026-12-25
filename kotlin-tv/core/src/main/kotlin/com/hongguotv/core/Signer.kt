@@ -12,6 +12,9 @@ import javax.crypto.spec.SecretKeySpec
 
 class Signer(private val clock: () -> Long = System::currentTimeMillis, private val device: Map<String, String> = VendorConstants.device, private val random: () -> Double = Math::random) {
     data class Request(val url: String, val headers: Map<String, String>, val body: ByteArray?)
+    /** 7.4.7.32 客户端 Medusa 信封 f5/f16 的设备令牌：'A' + 24 字符 base64url 进程 nonce，进程级稳定。 */
+    private val deviceToken: String =
+        "A" + (VendorConstants.processNonce + "AAAAAAAAAAAAAAAAAAAAAAAA").take(24)
     private fun rand() = (random() * 4294967296.0).toLong().toInt()
     private fun unsigned(v: Int) = v.toLong() and 0xffffffffL
     private fun varint(value: Long): ByteArray {
@@ -173,22 +176,42 @@ class Signer(private val clock: () -> Long = System::currentTimeMillis, private 
     private fun medusaV5(url: String, bodyMd5: ByteArray?, ts: Int, who: Map<String,String>, p: V5Profile): String {
         val query = sm3(url.substringAfter('?').toByteArray(Charsets.UTF_8))
         val f13 = hashF13V5(query, bodyMd5 ?: ByteArray(16), ts)
+        // 7.4.7.32 客户端在 protobuf 与外层负载中都使用全零 envelope flag；
+        // 旧 flags 对新注册匿名设备可能返回 HTTP 200/0B。
         val flags = ByteArray(8)
         val version = who.getValue("version_name")
+        // 补齐设备信封截至字段 38 的 36 个已观测字段（对齐上游 0.1.47 / 7.4.7.32 形态）。
+        val brand = who["device_brand"]?.takeIf { it.isNotEmpty() } ?: p.deviceMake
+        val type = who.getValue("device_type")
+        val envLaunch = (random() * 21).toInt() + 100
+        val envPid = (random() * 2000).toInt() + 10001
         val deviceInfo = proto(
             f(1,1,"sint"),f(2,2,"sint"),f(3,p.aid),f(4,who.getValue("device_id")),
-            f(5,VendorConstants.processNonce),f(6,p.perm),f(12,p.tz),f(13,p.lang),
-            f(22,who.getValue("os_version")),f(25,VendorConstants.processStarted,"sint"),
-            f(30,who.getValue("device_type")),f(31,p.deviceMake),
-            f(32,who.getValue("device_type")),f(34,p.deviceMake),
+            f(5,deviceToken),f(6,p.perm),
+            f(7,-888888,"sint"),f(8,-888888,"sint"),f(9,3,"sint"),f(10,-888888,"sint"),
+            f(11,"!notset!"),f(12,p.tz),f(13,p.lang),f(14,4,"sint"),
+            f(16,0f,"float"),f(17,0f,"float"),f(18,0f,"float"),
+            f(19,0f,"float"),f(20,0f,"float"),f(21,0f,"float"),
+            f(22,who.getValue("os_version")),f(23,41,"sint"),f(24,36,"sint"),
+            f(25,VendorConstants.processStarted,"sint"),f(26,VendorConstants.processStarted,"sint"),
+            f(27,VendorConstants.processStarted,"sint"),f(28,clock(),"sint"),
+            f(29,-1,"sint"),f(30,type),f(31,brand),f(32,type),f(33,type),
+            f(34,brand),f(35,brand),f(36,brand),f(38,31,"sint"),
         )
-        val env = proto(f(6,p.envVersion),f(8,who.getValue("channel")),f(12,deviceInfo),f(14,version))
+        val env = proto(
+            f(1,envLaunch,"sint"),f(2,247235599,"sint"),f(3,247235596,"sint"),
+            f(5,7,"sint"),f(6,p.envVersion),f(7,envPid,"sint"),
+            f(8,who.getValue("channel")),f(12,deviceInfo),
+            f(13,proto(f(1,ts,"sint"),f(2,-2,"sint"),f(4,200,"sint"))),
+            f(14,version),
+        )
         val message = proto(
             f(1,p.magic),f(2,5,"sint"),f(3,unsigned(rand()),"sint"),
             f(4,p.aid),f(5,who.getValue("device_id")),f(6,p.license),
             f(7,version),f(8,p.messageVersion),f(9,p.numericVersion,"sint"),
             f(10,flags),f(12,ts,"sint"),f(13,f13),f(14,query.copyOf(6)),
-            f(15,proto(f(1,1,"sint"),f(2,1,"sint"),f(3,1,"sint"),f(5,1,"sint"))),
+            f(15,proto(f(1,305,"sint"),f(2,4,"sint"),f(3,694367,"sint"),f(5,1621072674,"sint"))),
+            f(16,deviceToken),
             f(17,ts,"sint"),f(20,p.mediaTag),f(21,p.field21,"sint"),f(23,env),
             f(24,p.metricsJson),
         )

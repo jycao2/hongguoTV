@@ -2066,14 +2066,19 @@ class MainActivity: Activity() {
             return
         }
         val adapter=CatalogAdapter(displayed,cols,localCatalog())
-        if(historyMore) { adapter.morePos=localCount+(if(localCount>0) 1 else 0); adapter.moreTotal=localTotal }
-        if(cloudRows.isNotEmpty()) {
+        // 「查看全部」卡紧跟在折叠后的本机卡后面；只有存在云端区时前面才有「本机记录」分节标题。
+        // 以前无条件按有标题 +1，未登录/云端无记录时 morePos 落在 itemCount 外，末位会被当成普通卡去取
+        // displayed[localCount] 越界（issue #59，Android 9 TCL 最近观看 11 条折叠时 Index 11 Size 11）。
+        val hasCloudSection=cloudRows.isNotEmpty()
+        val localHeaderOffset=if(hasCloudSection && localCount>0) 1 else 0
+        if(historyMore) { adapter.morePos=localCount+localHeaderOffset; adapter.moreTotal=localTotal }
+        if(hasCloudSection) {
             adapter.cloudRows=cloudRows
             adapter.cloudStart=localCount
             adapter.headers=buildMap {
                 if(localCount>0) put(0,"本机记录")
                 // 「查看全部」卡占一格：云端区标题的 adapter 位置要再让一位
-                put(localCount+(if(localCount>0) 1 else 0)+(if(historyMore) 1 else 0),"云端记录")
+                put(localCount+localHeaderOffset+(if(historyMore) 1 else 0),"云端记录")
             }
         }
         if(cloudFavs.isNotEmpty()) {
@@ -2582,6 +2587,7 @@ class MainActivity: Activity() {
             }
             holder as CardHolder
             val di=displayedIndex(position)
+            if(di !in displayed.indices) return
             val item=displayed[di]; holder.boundId=item.id
             val cloudRow=if(di>=cloudStart) cloudRows.getOrNull(di-cloudStart) else null
             val cloudFav=if(di>=cloudFavStart) cloudFavs.getOrNull(di-cloudFavStart) else null

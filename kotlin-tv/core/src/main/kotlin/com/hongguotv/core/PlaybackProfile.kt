@@ -296,9 +296,9 @@ class PlaybackProfile(
 
         /** 内置默认：当前实测形态。档案改坏了也退回到这里，行为与上一版完全一致。 */
         fun builtin(): PlaybackProfile = PlaybackProfile(
-            revision = 2,
-            updatedAt = "2026-11-27",
-            note = "内置默认：2026-11-27 实网形态（v5 三头 + reading.snssdk.com 四门 + 27 字段设备档案）",
+            revision = 3,
+            updatedAt = "2026-12-25",
+            note = "内置默认：2026-12-25 对齐 7.4.7.32 形态（v5 三头 + 36 字段设备信封 + F21=369）",
             ua = UaProfile(
                 app = "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)",
                 video = "com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)",
@@ -310,7 +310,7 @@ class PlaybackProfile(
                 license = "646637794",
                 signKey = hex("b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d"),
                 sbox = hex(V5_SBOX_HEX),
-                field21 = 312,
+                field21 = 369,
                 envVersion = "v04.10.03.04-bugfix",
                 messageVersion = "v04.10.03-ml-android",
                 numericVersion = 0x040a0300,

@@ -11,6 +11,11 @@
 - 手机遥控端：[hongguoTV-remote](https://github.com/jycao2/hongguoTV-remote)（扫码录入并管理电视入口；遥控页面与按键逻辑内置在本 APK）
 - 问题反馈与功能建议：请到 [hongguoTV-updates issues](https://github.com/jycao2/hongguoTV-updates/issues) 提交（该仓库同时承载版本更新与下载）
 
+## 0.37.8 新增与修复
+
+- **修复「最近观看」页折叠时偶发越界闪退**（issue #59）：未登录或云端无记录时「查看全部」卡的位置多算了一格分节标题，末位卡片可能取到越界下标；现在按云端区是否存在计算偏移，并加绑定前边界保护。
+- **修复播放时提示「官方接口限流中」无法播放**：服务端自 2026-12-24 起只放行 7.4.7.32 客户端请求画像，旧 7.4.5.32 / wire field 21=312 形态会静默返回 200 空响应。现在 V5 签名信封补齐 36 字段设备信息与进程令牌、计数块与指标字段同步更新，公共 query 与单集请求体对齐 7.4.7.32（`device_level=4` / `source=4`），协议档案升至 rev3（field 21=369）；电视真机连续切集验证首帧 1.0~2.0 秒、无空响应。
+
 ## 0.37.7 新增与修复
 
 - **修复部分剧集详情只显示前 3 集、无法选集播放**：官网匿名详情页只下发前 3 集预览 ID（如 96 集的剧只给 3 集），而补全用的 `video_detail/v1` 返回空响应。现在分集改为**优先读取官方目录接口** `reading/bookapi/directory/all_items/v/`（实测可返回完整 96 集），目录不可用时才退回官网分集 + 补全接口，官网页面恢复后也不会再退回 3 集（与上游 tsukiyo-zero 的 `resolveDetail` 同口径）。
@@ -545,7 +550,7 @@ keyPassword=your-password
 
 ```sh
 ./scripts/build-kotlin.sh
-# 输出：outputs/hongguotv-kotlin-0.37.7-android8.apk（单包，minSdk 21，Android 5.0+ 通用；文件名不带 +构建号）
+# 输出：outputs/hongguotv-kotlin-0.37.8-android8.apk（单包，minSdk 21，Android 5.0+ 通用；文件名不带 +构建号）
 # 文件名沿用 -android8.apk 只为兼容既有下载链接与客户端解析，它同时支持 Android 5-7。
 ```
 
