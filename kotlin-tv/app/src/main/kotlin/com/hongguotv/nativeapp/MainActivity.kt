@@ -406,8 +406,8 @@ class MainActivity: Activity() {
     })
     /** 正在等「同名季」回来做连播判断：补齐完成后必须回来重新判一次，不能只挂着不管。 */
     private var seasonCheckPending=false
-    /** 已经为哪一集的预取做过 warm，避免每秒重复触发。 */
-    private var prefetchedWarmKey=""
+    // 只持有下一集的起播数据，按流实例匹配，切剧或重试绝不串用。
+    private var nextHead: EpisodeHead<RemoteVideo>?=null
     /** 本集已经为连播判断补过一次详情，避免反复请求形成死循环。 */
     private var seasonEnrichTried=false
     /** 起播 6 秒后补齐详情页才用得到的数据：避开 3 秒的下一集预取，不和取址抢连接。 */
@@ -434,11 +434,9 @@ class MainActivity: Activity() {
     /** issue #43：首帧回调后延迟淡出的任务。首帧刚输出时合成器还没把绿缓冲换成真实画面，
      *  立刻淡出会露出约 2 帧绿帧（66ms），推迟 100ms 再撤。换集/撤层时必须取消，避免误伤下一集的过渡层。 */
     private var freezeFirstFrameFade: Runnable?=null
-    /** issue #47：片尾预抓帧。播完前抓一帧备用，自动续播的切换瞬间盖上去，
-     *  这样既不用提前切集（片尾台词不会被吞），也不会在解码器交接时露出黑底。 */
-    private var outroShot: Bitmap?=null
-    /** [outroShot] 属于哪一集，防止换了集还拿上一集的帧去盖。 */
-    private var outroShotEpisode=-1
+    // 复用解码器时 onRenderedFirstFrame 可能不会再触发，直接观察实际输出。
+    private var queueDisabled=false
+    @Volatile private var renderedFrames=0L
     /** 过渡层期间的音量暂存（issue #47 后续）：新集音频先出声、画面还在解码，会出现
      *  「有声无画」1~2 秒。切集瞬间把音量压到 0，首帧淡出时再恢复；-1 表示当前没压着。 */
     private var volumeBeforeTransition=-1f
@@ -456,10 +454,6 @@ class MainActivity: Activity() {
     /** 自动连播（用户没按键）时转圈/文案的延迟：快切全程只有「上一帧 → 新画面」，
      *  500ms 内首帧到了就压根不显示 loading；手动按键换集仍用 0ms 即时反馈。 */
     private val FREEZE_LOADING_DELAY_AUTO=500L
-    /** 片尾前多久预抓一帧（tick 是 1 秒一次，必须大于 1000ms 才能保证采样落在窗口内）。
-     *  issue #47 之前这里是「提前 1.3 秒切集」，代价是吞掉片尾 1~2 秒台词；
-     *  现在只抓帧不切集，切换交给 ExoPlayer 播完自动推进。 */
-    private val AUTO_NEXT_FREEZE_LEAD_MS=1300L
     private var backdropView: ImageView?=null
     private var backdropBitmap: Bitmap?=null
     private var generation=0
@@ -709,24 +703,6 @@ class MainActivity: Activity() {
                 player?.let { pl ->
                     if(detail?.sameName?.isEmpty()==true && pl.duration>0 && pl.duration-pl.currentPosition in 1..30_000L) detailEnrichJob.run()
                 }
-                // 片尾 20 秒内给「已预取的下一集」补一次预读（warm）：预取阶段只解析头部+首块，
-                // 换集时首帧还要等数据，就是用户感觉到的「卡一下/卡几秒」（issue #52/#53）。
-                player?.let { pl ->
-                    val d=detail
-                    if(d!=null && pl.duration>0 && pl.duration-pl.currentPosition in 1..20_000L && d.episodes.isNotEmpty() && episodeIndex<d.episodes.lastIndex) {
-                        val nextKey="${d.episodes[episodeIndex+1]}:${startQuality()}"
-                        if(prefetchedWarmKey!=nextKey) {
-                            preparedNext.peek(nextKey)?.let { remote ->
-                                prefetchedWarmKey=nextKey
-                                prefetchWorker.submit {
-                                    val t0=android.os.SystemClock.elapsedRealtime()
-                                    runCatching { remote.warm() }
-                                    android.util.Log.i("HongguoTV","Prefetch warm episode=${episodeIndex+2} took=${android.os.SystemClock.elapsedRealtime()-t0}ms")
-                                }
-                            }
-                        }
-                    }
-                }
                 val p=player; val data=detail
                 if(p!=null && data!=null && playbackReady && !playError && outroSkipSeconds>0 && !outroTriggered && p.isPlaying) {
                     val remaining=p.duration-p.currentPosition
@@ -736,22 +712,6 @@ class MainActivity: Activity() {
                             Toast.makeText(this@MainActivity,L10n.tr("已跳过片尾，播放下一集"),Toast.LENGTH_SHORT).show()
                             playEpisode(episodeIndex+1,savedPosition(episodeIndex+1))
                         } else if(continueToNextSeason()) { /* season jump in progress */ }
-                    }
-                }
-                // 片尾自动续播（issue #47 起改法）：下一集已经预挂进播放列表，ExoPlayer 播完会用
-                // REASON_AUTO 自己切过去，那个回调发生在切换「之后」，解码器交接的黑底来不及盖
-                //（用户 2026-11-20 报的）。以前靠「片尾前 1.3 秒主动切集」来抢时机，代价是片尾
-                // 1~2 秒台词被吞（issue #47）。现在改成：**只预抓一帧，不切集**，切换仍由播放器在
-                // 播完之后自己做，在 onMediaItemTransition(AUTO) 里用这帧把交接的黑底盖住。
-                if(p!=null && data!=null && playbackReady && !playError && !outroTriggered && queuedNextId.isNotEmpty()
-                    && p.isPlaying && library.autoNext && episodeIndex<data.episodes.lastIndex && outroShot==null) {
-                    val d=p.duration
-                    if(d>0) {
-                        val remaining=d-p.currentPosition
-                        if(remaining in 1..AUTO_NEXT_FREEZE_LEAD_MS) {
-                            outroShotEpisode=episodeIndex
-                            captureOutroShot()
-                        }
                     }
                 }
                 val now=android.os.SystemClock.elapsedRealtime()
@@ -5064,30 +5024,6 @@ class MainActivity: Activity() {
         if(wantPlay && player?.playWhenReady==false) runCatching { player?.play() }
     }
     /**
-     * issue #47：片尾预抓一帧。只读 TextureView 当前画面，**不暂停、不挂层**，播放完全不受影响。
-     * 抓帧失败（刚建播放器、Surface 未就绪）就留空，下一秒 tick 会再试一次。
-     */
-    private fun captureOutroShot() {
-        val pv=playerView ?: return
-        val texture=pv.videoSurfaceView as? TextureView ?: return
-        if(texture.width<=0 || texture.height<=0) return
-        val raw=runCatching { texture.getBitmap() }.getOrNull() ?: return
-        val fit=minOf(1f, FREEZE_MAX_EDGE/maxOf(raw.width,raw.height).toFloat())
-        val shot=runCatching {
-            Bitmap.createScaledBitmap(raw,(raw.width*fit).toInt().coerceAtLeast(2),(raw.height*fit).toInt().coerceAtLeast(2),true)
-        }.getOrNull()
-        // createScaledBitmap 尺寸没变时会返回同一个实例，回收前要判一下
-        if(shot!==raw) runCatching { raw.recycle() }
-        if(shot!=null) outroShot=shot else outroShotEpisode=-1
-    }
-
-    /** 丢弃预抓帧。已经交给过渡层的那一份不在这里回收（字段已置空），由图层持有到撤层。 */
-    private fun releaseOutroShot() {
-        outroShot?.recycle()
-        outroShot=null; outroShotEpisode=-1
-    }
-
-    /**
      * 过渡层期间先把新集的声音压住（issue #47 后续）：自动续播切到下一集时，音频几乎是立刻
      * 出声的，而视频首帧要等解码器，中间 1~2 秒就成了「上一集定格 + loading，但已经是下一集的声」。
      * 压到首帧淡出再放开，音画就对齐了。看门狗 6 秒兜底，避免加载失败时一直没声音。
@@ -5262,6 +5198,16 @@ class MainActivity: Activity() {
         val renderers=(rf0 ?: androidx.media3.exoplayer.DefaultRenderersFactory(this)).setEnableDecoderFallback(true)
         return ExoPlayer.Builder(this,renderers).setLoadControl(load).build().also {
             player=it; playerView?.player=it
+            var previousPts=-1L
+            var previousRelease=0L
+            it.setVideoFrameMetadataListener { pts,releaseNs,_,_ ->
+                renderedFrames++
+                if(previousPts>2_000_000L && pts in 0L..500_000L && previousRelease>0) {
+                    android.util.Log.i("HongguoTV","Frame boundary gapMs=${(releaseNs-previousRelease)/1_000_000} firstPtsMs=${pts/1000}")
+                }
+                previousPts=pts
+                previousRelease=releaseNs
+            }
             it.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
             it.setHandleAudioBecomingNoisy(true)
         }
@@ -5272,8 +5218,9 @@ class MainActivity: Activity() {
     private val seriesLoadingTip="新剧载入中..."
     /** 统一的 MediaSource 构建：融合开关打开时挂 Vc2ExtractorsFactory（嗅探式接管 bvc2），
      *  关闭时与改造前完全一致（单参 Factory + 默认 Mp4Extractor）。 */
-    private fun mediaSourceFor(remote: RemoteVideo,mediaId: String): MediaSource {
-        val ds=androidx.media3.datasource.DataSource.Factory { VideoDataSource(remote) }
+    private fun mediaSourceFor(remote: RemoteVideo,mediaId: String,head: ByteArray?=null): MediaSource {
+        val once=java.util.concurrent.atomic.AtomicReference(head)
+        val ds=androidx.media3.datasource.DataSource.Factory { VideoDataSource(remote,once.getAndSet(null)) }
         val ex=Vc2.api.extractorsFactory()
         val factory=if(ex!=null) ProgressiveMediaSource.Factory(ds,ex)
             else ProgressiveMediaSource.Factory(ds)
@@ -5284,8 +5231,6 @@ class MainActivity: Activity() {
 
     private fun playEpisode(index: Int,position: Long=0,autoplay: Boolean=true,recovering: Boolean=false,transition: Boolean=false,preservePlayer: Boolean=false) {
         val data=detail ?: return
-        // 换集了：上一集的片尾预抓帧作废（issue #47），否则可能拿旧帧去盖新集
-        releaseOutroShot()
         // 播放页里换集要重建播放器：先冻住当前这一帧再切，等新一集首帧渲染出来才撤
         //（用户 2026-11-19：不要「黑屏 + loading」）。transition 表示这次进来是「冻完后的重入」，
         // 靠参数而不是成员标志——抓帧是异步的，成员标志在回调返回前就复位了，会无限自冻。
@@ -5343,6 +5288,8 @@ class MainActivity: Activity() {
             }
         }
         val prefetched=if(position==0L && !recovering) preparedNext.take("$requestedId:$maxQuality") else null
+        val head=prefetched?.let { nextHead?.forSource(it) }
+        nextHead=null
         // 换剧专用：预取阶段已经把下一部首集连首块都拉好了（recommendVideos，10 分钟 TTL）
         val readyVideo=recommendVideos.remove(requestedId)?.let { cached ->
             if(android.os.SystemClock.elapsedRealtime()-cached.first<10*60_000L) cached.second
@@ -5636,19 +5583,11 @@ class MainActivity: Activity() {
                     if(!active() || (reason!=Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && reason!=Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)) return
                     val nextId=mediaItem?.mediaId ?: return
                     if(queuedNextId.isEmpty() || nextId!=queuedNextId) return
-                    // issue #47：播完自动续播这条路径没有 freezeFrame 的机会，用片尾预抓的那一帧
-                    // 在切换的同一回调里立刻盖上，等新集首帧渲染完再由统一的 100ms 延迟淡出收掉。
-                    val shot=outroShot.takeIf { reason==Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && outroShotEpisode==episodeIndex }
-                    if(shot!=null) {
-                        outroShot=null; outroShotEpisode=-1
-                        // 声音由 showFreezeLayer 统一压住（见那里的注释），这里只负责挂层
-                        showFreezeLayer(shot,loadingTip,FREEZE_LOADING_DELAY_AUTO)
-                    }
-                    // reason 1=AUTO（播完播放器自己推进，尾巴已完整播放）、2=SEEK（用户按键切集）。
-                    // issue #47 修复后这里应只有 1；出现 2 说明又走了提前切集。
-                    android.util.Log.i("HongguoTV","AutoNext reason=$reason from=${queuedFromIndex+1} shotUsed=${shot!=null}")
+                    // 自动续播不盖截图、不静音，避免因首帧事件缺失而挡住整集。
+                    android.util.Log.i("HongguoTV","AutoNext reason=$reason from=${queuedFromIndex+1}")
                     val fromIndex=queuedFromIndex; val fromDuration=queuedFromDuration
-                    if(fromIndex in data.episodes.indices) {
+                    if(fromIndex in data.episodes.indices && reason==Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                        episodeKey(fromIndex)?.let { episodePositions.remove(it) }
                         library.save(WatchProgress(data.series,data.episodes[fromIndex],fromIndex,fromDuration,fromDuration,true,System.currentTimeMillis()))
                     }
                     val nextVideo=queuedVideo; val nextHttp=queuedHttp
@@ -5667,6 +5606,7 @@ class MainActivity: Activity() {
                     playbackReady=false; playError=false; incompatibleSkips=0
                     recovery.reset(); autoRecovery=false; cancelRecovery()
                     downgradeEpisode=nextId; downgradeCount=0
+                    failedTiers.clear(); probeQuality=null; decodeRetried=false
                     startPosition=0; pendingSeek=null; outroTriggered=false; ffActive=false
                     // 无缝切换时新一集的视频编码/分辨率可能变化，ExoPlayer 重建视频解码器后
                     // 部分设备（极米 Z6X 等）不会继承 PlaybackParameters，出现视频回到 1x、
@@ -5689,6 +5629,20 @@ class MainActivity: Activity() {
                     syncMediaSession()
                     warmEpisodeWindow()
                     if(sleepTimer.episodeEnded()) { stopForSleep(false); return }
+                    val before=renderedFrames
+                    main.postDelayed({
+                        if(active() && foreground && !playError && p.currentMediaItem?.mediaId==nextId && p.isPlaying) {
+                            val count=renderedFrames-before
+                            android.util.Log.i("HongguoTV","AutoNext check episode=${episodeIndex+1} frames=$count positionMs=${p.currentPosition}")
+                            if(count==0L) {
+                                // 若设备只输出音频，本次会话回到独立加载，重播新集开头。
+                                queueDisabled=true
+                                playEpisode(episodeIndex,0L,autoplay=true,recovering=true,transition=true)
+                            } else if(firstFrame && freezeLayer!=null) {
+                                releaseFreeze(fade=true); transitionFrom=0
+                            }
+                        }
+                    },1200L)
                 }
                 override fun onRenderedFirstFrame() {
                     if(active() && firstFrame) {
@@ -5716,7 +5670,8 @@ class MainActivity: Activity() {
                 override fun onPlayerError(error: PlaybackException) { if(active()) playerFailure(error) }
             }
             playerListener=listener; p.addListener(listener)
-            val source=mediaSourceFor(remote,requestedId)
+            val source=mediaSourceFor(remote,requestedId,head.takeIf { remote===prefetched })
+            if(prefetched!=null) android.util.Log.i("HongguoTV","EpisodeHead used episode=${selectedIndex+1} bytes=${head?.size ?: 0}")
             val introSkip=if(position<=0 && (skipMark?.introSeconds ?: 0)>0) skipMark!!.introSeconds*1000L else position.coerceAtLeast(0)
             if(queueAttach) {
                 // 队列附着（对齐 seamlessNext）：新集挂到现有播放器尾部再 seek 过去，
@@ -5753,6 +5708,7 @@ class MainActivity: Activity() {
      *  于是每次预取下一集都把 warmWindow 清空 → 下一次 warmEpisodeWindow() 又整窗重打一遍批量请求。
      *  电视日志里 `window warmed 1/15` 每 5 秒出现一次就是这么来的（整窗预热被反复重启）。 */
     private fun cancelNextPrefetch() {
+        nextHead=null
         prefetchScope?.cancel(); prefetchScope=null
         preparedNext.clear(); prefetchJob?.cancel(true); prefetchJob=null
         closeTransport(prefetchHttp); prefetchHttp=null; prefetchedFor=""
@@ -5806,37 +5762,73 @@ class MainActivity: Activity() {
         if(startQuality()!=quality) return
         val state=p.playbackState
         if(state==Player.STATE_IDLE || state==Player.STATE_ENDED) return
-        // 预取一就绪就挂进播放列表（不再等片尾 30 秒）：
-        // ExoPlayer 默认只加载当前 item，挂在后面的 item 不会主动读数据，所以不抢带宽；
-        // 挂好之后用户按 → 就能让播放器内部切过去，省掉一次解码器重建（实测 1.1 秒）。
+        val candidate=preparedNext.peek(key) ?: return
+        val prefix=nextHead?.forSource(candidate) ?: return
+        val current=video?.info ?: return
+        val info=candidate.info
+        val remaining=p.duration-p.currentPosition
+        if(queueDisabled || recommendMode || sleepTimer.active || vc2Active || ffActive || !playbackReady ||
+            outroSkipSeconds!=0 || (library.skipMark(data.series.id)?.introSeconds ?: 0)>0 ||
+            savedPosition(episodeIndex+1)>0 || !requestedAutoplay || freezeLayer!=null ||
+            p.playbackParameters.speed!=1f || remaining !in 1500L..12000L ||
+            p.bufferedPosition<p.duration-250 || prefetchHttp==null) return
+        val heap=Runtime.getRuntime()
+        val available=heap.maxMemory()-heap.totalMemory()+heap.freeMemory()
+        if(!EpisodeHead.canQueue(current.codec,current.qNum,info.codec,info.qNum,candidate.total,available)) return
         val remote=preparedNext.take(key) ?: return
-        // 提前预取只做了 prepare（解析头部 + 首块），真正挂队列前补上读前预读，片尾续播才不吃亏。
-        runCatching { remote.warm() }
+        nextHead=null
         val http=prefetchHttp.also { prefetchHttp=null } ?: run { remote.close(); return }
         prefetchedFor=""
         val mediaId=id
-        val source=mediaSourceFor(remote,mediaId)
+        val source=mediaSourceFor(remote,mediaId,prefix)
         p.addMediaSource(source)
         queuedNextId=mediaId; queuedIndex=episodeIndex+1; queuedVideo=remote; queuedHttp=http
         queuedFromIndex=episodeIndex; queuedFromDuration=p.duration.coerceAtLeast(0)
         android.util.Log.i("HongguoTV","Next episode queued episode=${queuedIndex+1} quality=$quality")
     }
+    private fun preloadHead(p: ExoPlayer,key: String) {
+        val remote=preparedNext.peek(key) ?: return
+        if(nextHead?.matches(remote)==true || p.duration<=0 || !playbackReady) return
+        val position=p.currentPosition
+        val remaining=p.duration-position-outroSkipSeconds*1000L
+        if(!EpisodeHead.shouldStart(remaining,p.bufferedPosition-position,p.playbackParameters.speed)) return
+        if(connectivity.isActiveNetworkMetered || !networkAvailable()) return
+        val heap=Runtime.getRuntime()
+        if(heap.maxMemory()-heap.totalMemory()+heap.freeMemory()<24L*1024*1024) return
+        val slot=EpisodeHead(remote)
+        nextHead=slot
+        val episode=episodeIndex+2
+        prefetchWorker.submit {
+            if(preparedNext.peek(key)!==remote) return@submit
+            val started=android.os.SystemClock.elapsedRealtime()
+            try {
+                val bytes=slot.fill(remote.total,remote::read)
+                android.util.Log.i("HongguoTV","EpisodeHead prepared episode=$episode bytes=$bytes quality=${remote.info.qNum} codec=${remote.info.codec.take(12)} tookMs=${android.os.SystemClock.elapsedRealtime()-started}")
+            } catch(_: Exception) {
+                // 丢弃推测性结果。正常换集保留原有加载和错误恢复路径。
+                android.util.Log.i("HongguoTV","EpisodeHead fallback episode=$episode")
+            }
+        }
+    }
     private fun maybePrefetch() {
         val p=player ?: return; val data=detail ?: return
-        if(queuedNextId.isNotEmpty()) return
+        if(queuedNextId.isNotEmpty()) {
+            if(!library.autoNext || sleepTimer.active || outroSkipSeconds!=0) dropQueuedNext()
+            return
+        }
         if(!foreground || !p.isPlaying || !library.autoNext || playError || sleepStopped || episodeIndex>=data.episodes.lastIndex) return
         // 预取时机：不再等片尾 30 秒（用户 2026-11-20：手动换集/上下换剧基本都发生在片子中段，
         // 原来那个窗口等于永远不预取，日志里 preloaded 全是 false）。现在起播稳定 3 秒就开始备下一集，
         // 用户随时按 →/↓ 都能直接接手已经建好连接、解好头部的流。
         val id=data.episodes[episodeIndex+1]; val quality=startQuality(); val key="$id:$quality"
-        // 2026-12-04 实测：把下一集 addMediaSource 预挂进队列后，让 ExoPlayer 自己推进过来，
-        // 会有近一半的集整集不出画面（首帧要等到本集播完），音频却正常。改成「只预热、不进队列」，
-        // 播完由 STATE_ENDED 走完整换集（与手动换集同一条已验证可用的路）。
+        // 同规格预载成功才允许入队，其余仍走原来的逐集播放路径。
         if(preparedNext.isFresh(key)) {
+            preloadHead(p,key)
+            handOffPrefetched(key,id,quality)
             // 每集只记一次：tick 每秒都会走到这里，重复打日志会刷屏
             if(prefetchHoldLogged!=key) {
                 prefetchHoldLogged=key
-                android.util.Log.i("HongguoTV","Prefetch ready(key) episode=${episodeIndex+2} 不预挂，等播完再切")
+                android.util.Log.i("HongguoTV","Prefetch ready(key) episode=${episodeIndex+2} 等待片尾预载")
             }
             return
         }
@@ -5848,7 +5840,9 @@ class MainActivity: Activity() {
         cancelNextPrefetch(); prefetchedFor=key; prefetchAttemptAt=now; prefetchAttempts++
         val ticket=preparedNext.begin(key)
         // 记住播放身份的匿名 Cookie 罐必须继承，否则预加载与正式播放不是同一个会话。
-        val http=repository.http.newBuilder().connectTimeout(8,java.util.concurrent.TimeUnit.SECONDS).readTimeout(15,java.util.concurrent.TimeUnit.SECONDS).callTimeout(20,java.util.concurrent.TimeUnit.SECONDS).build()
+        // closeTransport 会关闭连接池和调度器，不能与当前集共用它们。
+        val http=repository.http.newBuilder().dispatcher(okhttp3.Dispatcher()).connectionPool(okhttp3.ConnectionPool())
+            .connectTimeout(8,java.util.concurrent.TimeUnit.SECONDS).readTimeout(15,java.util.concurrent.TimeUnit.SECONDS).callTimeout(20,java.util.concurrent.TimeUnit.SECONDS).build()
         // 与正式播放共用同一份取址缓存：窗口已预热时，这里的取址是 0 次网络。
         val source=repository.childTransport(http); prefetchHttp=http
         val scope=RequestScope(); prefetchScope=scope
@@ -5864,11 +5858,11 @@ class MainActivity: Activity() {
                     prepareFromLadder(source,id,quality,http=http,track=false,quiet=true)
                     // 只 prepare（解析头部 + 常驻首块），不 warm 整个 8MB 前读窗口：
                     // 提前预取发生在正片还在播的时候，一口气抢 8MB 会让慢网直接卡顿。
-                    // 真的到片尾要续播时，handOffPrefetched 再补 warm。
+                    // 片尾主线程根据缓冲和内存余量调度后台预载。
                 }
                 if(preparedNext.complete(ticket,key,prepared)) {
-                    // 只完成网络预热，不进播放队列：真正切集放到本集播完（STATE_ENDED）时做
-                    android.util.Log.i("HongguoTV","Prefetch ready episode=${episodeIndex+2} waited=${android.os.SystemClock.elapsedRealtime()-prefetchAttemptAt}ms（不预挂）")
+                    // 在主线程的播放 tick 里判断是否满足连播条件。
+                    android.util.Log.i("HongguoTV","Prefetch ready episode=${episodeIndex+2} waited=${android.os.SystemClock.elapsedRealtime()-prefetchAttemptAt}ms")
                 } else runCatching { prepared?.close() }   // 挂载失败：prepared 无人接手，就地回收
             } catch(_: Exception) { runCatching { prepared?.close() } }
         }
@@ -7394,7 +7388,6 @@ class MainActivity: Activity() {
         teardownVc2()
         main.removeCallbacks(menuLongRunnable); menuLongFired=false
         ffActive=false; outroSkipSeconds=0; outroTriggered=false
-        releaseOutroShot()
         // 退出播放页：如果还压着过渡音量，先把状态清掉，别让下一次播放继承静音
         restoreTransitionVolume()
         val wasForeground=foreground; foreground=false
@@ -9081,6 +9074,7 @@ class MainActivity: Activity() {
             }
             "autonext.toggle" -> {
                 library.autoNext=!library.autoNext
+                if(!library.autoNext) cancelPrefetch()
                 voiceSay(if(library.autoNext) "自动连播已开启" else "自动连播已关闭")
                 true
             }

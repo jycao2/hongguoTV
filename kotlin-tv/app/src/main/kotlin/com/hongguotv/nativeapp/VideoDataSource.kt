@@ -21,7 +21,7 @@ import com.hongguotv.core.RemoteVideo
  * 只是填充从阻塞变成后台；小文件几百毫秒内就填完，行为与旧版一致。
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-class VideoDataSource(private val video: RemoteVideo): BaseDataSource(true) {
+class VideoDataSource(private val video: RemoteVideo,private var head: ByteArray?=null): BaseDataSource(true) {
     private var position=0L
     private var remaining=0L
     private var opened=false
@@ -42,8 +42,13 @@ class VideoDataSource(private val video: RemoteVideo): BaseDataSource(true) {
         if(total<=0) throw java.io.IOException("视频长度未知，无法缓存整集")
         val buf=ByteArray(total.toInt())
         full=buf
+        head?.takeIf { it.size<=buf.size }?.let {
+            it.copyInto(buf)
+            filled=it.size
+        }
+        head=null
         loader=Thread({
-            var p=0
+            var p=filled
             try {
                 while(p<total) {
                     val n=minOf(2*1024*1024,(total-p).toInt())
